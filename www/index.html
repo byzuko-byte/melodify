@@ -341,12 +341,12 @@
             </div>
         </section>
 
-        <!-- 2. SEKME: KEŞFET (BÜYÜK DİKEY KART RAFLARI) -->
+        <!-- 2. SEKME: KEŞFET (TÜRKİYE TRENDLERİ) -->
         <section id="tab-discover" class="hidden space-y-6">
             <div class="flex items-center justify-between gap-3">
-                <div class="flex items-center gap-2 min-w-0">
-                    <h2 class="text-xl font-extrabold tracking-tight"><span class="text-brand">Melodi</span><span class="text-white">fy</span></h2>
-                    <i data-lucide="headphones" class="w-5 h-5 text-white"></i>
+                <div class="min-w-0">
+                    <p class="text-xs font-medium text-neutral-400">Türkiye'de trend olanlar</p>
+                    <h2 class="text-2xl font-extrabold text-white mt-0.5">Keşfet</h2>
                 </div>
                 <button onclick="switchTab('search')" class="shrink-0 px-3 py-1.5 rounded-full bg-[#1C1C24] border border-white/10 text-[11px] font-bold text-neutral-300 flex items-center gap-1.5 active:scale-95 transition">
                     <i data-lucide="search" class="w-3.5 h-3.5"></i> Ara
@@ -4639,11 +4639,70 @@ function renderRecentlyPlayed() {
     }).join("");
 }
 
+// Türkiye trendi: mp3semti Türkçe kataloglarının indirme sıralaması
+function trTrendTracks(limit = 20) {
+    const keys = ["turkce", "pop", "rap", "arabesk", "rock"];
+    const all = [];
+    keys.forEach(k => (mp3sTracksByKey[k] || []).forEach(t => all.push(t)));
+    if (!all.length) return [];
+    const seen = new Set();
+    return all
+        .filter(t => t && t.title && t.artist)
+        .sort((a, b) => (b.popularity || 0) - (a.popularity || 0))
+        .filter(t => {
+            const k = normalizeKey(t.artist + "|" + t.title);
+            if (seen.has(k)) return false;
+            seen.add(k);
+            return true;
+        })
+        .slice(0, limit);
+}
+
 function renderDiscoverShelves() {
     const container = document.getElementById("discover-shelves");
     if (!container) return;
-    // Keşfet de telifsiz katalogtan: her raf bir CC türü
-    container.innerHTML = RF_SHELVES.map(shelf => {
+
+    // 1) Türkiye'de trend olan şarkılar (tam satır)
+    const trend = trTrendTracks(12);
+    const trendQk = trend.length ? registerQueue(trend) : "";
+    const trendBlock = `<div class="space-y-3">
+        <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2">
+                <i data-lucide="flame" class="w-4 h-4 text-brand"></i>
+                <h3 class="text-lg font-extrabold text-white tracking-tight">Türkiye'de Trend</h3>
+            </div>
+            <span class="text-[11px] font-semibold text-neutral-400">${trend.length ? trend.length + " parça" : ""}</span>
+        </div>
+        <div class="space-y-2.5">
+            ${trend.length
+                ? trend.map((t, i) => buildTrackItemHTML(t, i, trendQk)).join("")
+                : `<p class="text-xs text-neutral-400 text-center py-6">Trend listesi hazırlanıyor…</p>`}
+        </div>
+    </div>`;
+
+    // 2) Türkçe tür rafları (mp3semti katalogları)
+    const catShelves = [
+        { key: "pop", title: "Türkçe Pop" },
+        { key: "rap", title: "Türkçe Rap" },
+        { key: "arabesk", title: "Arabesk & Anadolu" },
+        { key: "rock", title: "Rock" }
+    ].map(def => {
+        const list = (mp3sTracksByKey[def.key] || [])
+            .slice()
+            .sort((a, b) => (b.popularity || 0) - (a.popularity || 0))
+            .slice(0, 12);
+        if (!list.length) return "";
+        const qk = registerQueue(list);
+        return `<div class="space-y-3">
+            <h3 class="text-lg font-extrabold text-white tracking-tight">${escHtml(def.title)}</h3>
+            <div class="flex gap-3.5 overflow-x-auto pb-2 scroll-smooth">
+                ${list.map((t, i) => buildVerticalCardHTML(t, i, qk)).join("")}
+            </div>
+        </div>`;
+    }).filter(Boolean).join("");
+
+    // 3) Telifsiz (CC) rafları en altta
+    const rfShelves = RF_SHELVES.map(shelf => {
         const all = (rfTracksByShelf[shelf.id] || []).slice();
         const list = all.slice(0, 14);
         const qk = registerQueue(list);
@@ -4655,6 +4714,9 @@ function renderDiscoverShelves() {
             ${body}
         </div>`;
     }).join("");
+
+    container.innerHTML = trendBlock + catShelves + rfShelves;
+    refreshIcons();
 }
 
 function renderPlaylists() {
