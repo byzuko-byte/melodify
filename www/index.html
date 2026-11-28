@@ -2894,6 +2894,7 @@ let synthStartTime = 0;
 
 // Çalma sırası kayıt defteri: hangi karttan çalınırsa sonraki/önceki o listeye göre çalışır
 const queueRegistry = new Map();
+const playlistQueueKeys = new Set();
 let queueKeySeq = 0;
 function registerQueue(list) {
     if (!Array.isArray(list) || !list.length) return "";
@@ -2906,7 +2907,10 @@ function registerQueue(list) {
 }
 function playFromQueue(trackId, key) {
     const list = queueRegistry.get(key);
-    if (Array.isArray(list) && list.length) state.activeQueue = list;
+    if (Array.isArray(list) && list.length) {
+        state.activeQueue = list;
+        state.queueKind = playlistQueueKeys.has(key) ? "playlist" : "list";
+    }
     playTrack(trackId);
 }
 
@@ -3073,6 +3077,11 @@ async function playTrack(trackId) {
     renderAllViews();
     // renderAllViews ana sayfa listesini aktif sıraya yazıyor; kartın kendi sırası geri konur
     if (Array.isArray(queueSnapshot) && queueSnapshot.length) state.activeQueue = queueSnapshot;
+
+    // Aynı sanatçının parçalarından sıra kur: sonraki/önceki başka şarkıya atlamasın
+    if (track.source === "youtube" || track.origin === "search") {
+        ensureRelatedQueue(track).catch(() => {});
+    }
 
     if (state.playbackMode === "video") {
         const vid = (track.videoId && track.videoId.length === 11)
@@ -3415,11 +3424,84 @@ function seekBySeconds(delta) {
     } catch (e) {}
 }
 
-function nextTrack() {
-    const queue = state.activeQueue && state.activeQueue.length ? state.activeQueue : state.catalog;
+// --- Aynı sanatçı / ilgili parçalar -----------------------------------------
+// X çalıyorsa sıradaki X'in dünyasından olsun: aynı sanatçının diğer parçaları.
+const relatedCache = new Map();
+
+function artistKeyOf(artist) {
+    return normalizeKey(String(artist || "")
+        .replace(/\s*-\s*Topic$/i, "")
+        .replace(/\s*(feat\.?|ft\.?|&)\s+.*$/i, "")
+        .replace(/\s+(ve|and)\s+.*$/i, "")
+        .replace(/[()\[\]]/g, " ")
+        .trim());
+}
+
+function sameArtistName(a, b) {
+    const x = artistKeyOf(a);
+    const y = artistKeyOf(b);
+    if (!x || !y) return false;
+    if (x === y) return true;
+    return x.length >= 4 && y.length >= 4 && (x.includes(y) || y.includes(x));
+}
+
+async function relatedTracksFor(track) {
+    const key = artistKeyOf(track.artist);
+    if (!key) return [];
+    const cached = relatedCache.get(key);
+    if (cached && Date.now() - cached.ts < 10 * 60 * 1000) return cached.list;
+
+    const seen = new Set([track.id]);
+    const out = [];
+    const push = (t) => {
+        if (!t || seen.has(t.id)) return;
+        if (!sameArtistName(t.artist, track.artist)) return;
+        seen.add(t.id);
+        out.push(t);
+    };
+
+    (state.catalog || []).forEach(push);
+    (state.activeQueue || []).forEach(push);
+
+    if (out.length < 8) {
+        try {
+            const found = await ytSearchTracks(track.artist, { target: 30 });
+            found.forEach(push);
+        } catch (e) {}
+    }
+
+    relatedCache.set(key, { ts: Date.now(), list: out });
+    return out;
+}
+
+// Çalan parçanın sanatçısından yeni bir sıra kur
+async function ensureRelatedQueue(track) {
+    if (!track || !track.artist || track.artist === "YouTube") return;
+    if (state.queueKind === "playlist") return;   // liste sırası korunur
+    const list = await relatedTracksFor(track);
+    if (list.length < 2) return;
+    if (!state.currentTrack || state.currentTrack.id !== track.id) return;
+    const queue = [track, ...list.filter(t => t.id !== track.id)].slice(0, 50);
+    if (queue.length < 2) return;
+    state.activeQueue = queue;
+}
+
+async function nextTrack() {
+    let queue = state.activeQueue && state.activeQueue.length ? state.activeQueue : state.catalog;
     if (!queue.length) return;
     // Oynatılamadığı doğrulanan parçalar sırada atlanır
-    const alive = queue.filter(t => !deadTracks.has(t.id));
+    let alive = queue.filter(t => !deadTracks.has(t.id));
+
+    // Sıra tek parçaya düştüyse sanatçının diğer parçalarından tamamla
+    if (alive.length < 2 && state.currentTrack) {
+        const rel = await relatedTracksFor(state.currentTrack);
+        if (rel.length) {
+            state.activeQueue = [state.currentTrack, ...rel.filter(t => t.id !== state.currentTrack.id)].slice(0, 50);
+            queue = state.activeQueue;
+            alive = queue.filter(t => !deadTracks.has(t.id));
+        }
+    }
+
     if (!alive.length) {
         state.isPlaying = false;
         updatePlayPauseIcons(false);
@@ -3907,6 +3989,10 @@ function handleLiveTyping(val, source) {
     const trimmed = val.trim();
     if (source === "home") {
         document.getElementById("home-clear-search-btn")?.classList.toggle("hidden", !trimmed);
+        // Ara sekmesi ana sayfa aramasıyla senkron kalsın
+        const tabInput = document.getElementById("tab-search-input");
+        if (tabInput && tabInput.value !== val) tabInput.value = val;
+        document.getElementById("tab-search-clear")?.classList.toggle("hidden", !trimmed);
         if (!trimmed) {
             resetHomeSearch();
             return;
@@ -3925,8 +4011,17 @@ function handleLiveTyping(val, source) {
 
 function handleHomeSearchSubmit(e) {
     e.preventDefault();
-    const val = document.getElementById("home-search-input")?.value || "";
-    if (val.trim()) executeSearch(val.trim(), "home");
+    const val = (document.getElementById("home-search-input")?.value || "").trim();
+    if (!val) return;
+    // Ana sayfa araması Ara sekmesiyle aynı yere gider
+    const tabInput = document.getElementById("tab-search-input");
+    if (tabInput) tabInput.value = val;
+    document.getElementById("tab-search-clear")?.classList.remove("hidden");
+    document.getElementById("home-search-results-box")?.classList.add("hidden");
+    switchTab("search");
+    tabSearchQuery = val;
+    tabSearchLimit = 30;
+    runTabSearch();
 }
 
 function handleSearchSubmit(e) {
@@ -4050,10 +4145,18 @@ function resetSearch() {
 }
 
 function findTrackById(id) {
-    return state.catalog.find(t => t.id === id)
+    if (!id) return null;
+    const direct = state.catalog.find(t => t.id === id)
         || state.top10Tracks.find(t => t.id === id)
         || state.savedTracksMeta[id]
         || null;
+    if (direct) return direct;
+    // Sadece bir kuyrukta yaşayan parçalar (arama sonuçları vb.)
+    for (const list of queueRegistry.values()) {
+        const hit = Array.isArray(list) ? list.find(t => t.id === id) : null;
+        if (hit) return hit;
+    }
+    return null;
 }
 
 function formatDuration(sec) {
@@ -4421,7 +4524,11 @@ function renderHomeQuickPicks() {
     const all = getFilteredTracks();
     const limit = state.homeLimit || 100;
     const list = all.slice(0, limit);
-    state.activeQueue = all;
+    // Çalan parça varsa sırası korunur: ana sayfa render'ı aktif sırayı ezmesin
+    if (!state.currentTrack || !Array.isArray(state.activeQueue) || !state.activeQueue.length) {
+        state.activeQueue = all;
+        state.queueKind = "home";
+    }
     const qk = registerQueue(list);
     const more = all.length > list.length
         ? `<button onclick="loadMoreHome()" class="w-full mt-1 py-3 rounded-2xl bg-card border border-white/10 hover:border-brand/40 text-xs font-bold text-neutral-300 transition">
@@ -4445,6 +4552,7 @@ function playAllFiltered() {
     const list = getFilteredTracks();
     if (list.length) {
         state.activeQueue = list;
+        state.queueKind = "list";
         playTrack(list[0].id);
     }
 }
@@ -4526,6 +4634,7 @@ function renderPlaylists() {
         if (detailTitle) detailTitle.textContent = selected.name;
         if (detailCount) detailCount.textContent = `${tracks.length} parça`;
         const qk = registerQueue(tracks);
+        playlistQueueKeys.add(qk);
         detailTracks.innerHTML = tracks.length
             ? tracks.map((t, i) => buildTrackItemHTML(t, i, qk, `removeFromPlaylist('${selected.id}','${t.id}')`)).join("")
             : `<p class="text-xs text-neutral-400 py-4 text-center">Bu listede henüz parça yok.</p>`;
@@ -4547,6 +4656,7 @@ function playSelectedPlaylistAll() {
         return;
     }
     state.activeQueue = tracks;
+    state.queueKind = "playlist";
     playTrack(tracks[0].id);
 }
 
@@ -4888,6 +4998,10 @@ async function runTabSearch(silent) {
             if (!state.tabSearchList.length) {
                 box.innerHTML = `<p class="text-xs text-neutral-400 text-center py-10">"${escHtml(tabSearchQuery)}" için sonuç bulunamadı.</p>`;
             } else {
+                // Sonuçlar kataloga da yazılır: Dinle/Liste/İndir ve sonraki parçalar erişebilsin
+                state.tabSearchList.forEach(t => {
+                    if (!state.catalog.some(x => x.id === t.id)) state.catalog.push(t);
+                });
                 const qk = registerQueue(state.tabSearchList);
                 box.innerHTML = state.tabSearchList.map((t, i) => buildTrackItemHTML(t, i, qk)).join("");
             }
