@@ -334,8 +334,9 @@
             <div id="recently-played-section" class="hidden">
                 <div class="flex items-center justify-between mb-3">
                     <h3 class="text-base font-bold text-white tracking-tight">Son Dinlenenler</h3>
+                    <span class="text-[11px] font-semibold text-neutral-500" id="recent-count"></span>
                 </div>
-                <div class="flex gap-3.5 overflow-x-auto pb-2" id="recently-played-list">
+                <div class="space-y-2.5" id="recently-played-list">
                     <!-- JS ile doldurulur -->
                 </div>
             </div>
@@ -4463,13 +4464,14 @@ document.addEventListener("visibilitychange", () => {
 function renderTop10Carousel() {
     const container = document.getElementById("top10-carousel");
     if (!container) return;
-    // Ana sayfa: yalnızca telifsiz katalog (dinlenme sayısına göre)
-    const rf = [...rfAllTracks()].sort((a, b) => (b.popularity || 0) - (a.popularity || 0)).slice(0, 10);
-    container.innerHTML = rf.map((t, idx) => {
-        const fallback = createCoverFallback(t.title, idx);
-        const rank = idx + 1;
-        return `
-            <div onclick="playTrack('${t.id}')" class="group relative flex items-end shrink-0 cursor-pointer select-none pr-1">
+
+    const paint = (list) => {
+        const qk = registerQueue(list);
+        container.innerHTML = list.map((t, idx) => {
+            const fallback = createCoverFallback(t.title, idx);
+            const rank = idx + 1;
+            return `
+            <div onclick="playFromQueue('${t.id}','${qk}')" class="group relative flex items-end shrink-0 cursor-pointer select-none pr-1">
                 <span class="rank-outline-num -mr-5 z-0">${rank}</span>
                 <div class="relative z-10 w-28 h-40 sm:w-32 sm:h-44 rounded-2xl overflow-hidden bg-card border border-white/10 group-hover:border-brand/60 shadow-xl transition">
                     <img src="${escHtml(t.cover || fallback)}" onerror="this.src='${fallback}'" alt="${escHtml(t.title)}" class="w-full h-full object-cover">
@@ -4481,7 +4483,25 @@ function renderTop10Carousel() {
                 </div>
             </div>
         `;
-    }).join("");
+        }).join("");
+        refreshIcons();
+    };
+
+    // Türkiye trendi (Spotify Top 50 TR) ilk 10
+    const cachedList = (spotifyCache.get("tr") || {}).list || [];
+    if (cachedList.length >= 10) {
+        state.top10Tracks = cachedList.slice(0, 10);
+        paint(state.top10Tracks);
+        return;
+    }
+
+    // Önbellek yoksa katalogdan geçici sıra göster, Spotify gelince tazele
+    paint((state.top10Tracks || []).slice(0, 10));
+    spotifyPlaylist("tr").then(list => {
+        if (!list.length) return;
+        state.top10Tracks = list.slice(0, 10);
+        renderTop10Carousel();
+    }).catch(() => {});
 }
 
 function scrollTop10(delta) {
@@ -4618,7 +4638,8 @@ function getFilteredTracks() {
 function renderHomeQuickPicks() {
     const container = document.getElementById("home-quick-picks");
     if (!container) return;
-    const all = getFilteredTracks();
+    // Ana sayfa: Türkiye'de en çok dinlenen 20 şarkı (Türkçe katalog)
+    const all = state.activeCategory === "Tümü" ? trTrendTracks(20) : getFilteredTracks();
     const limit = state.homeLimit || 100;
     const list = all.slice(0, limit);
     // Çalan parça varsa sırası korunur: ana sayfa render'ı aktif sırayı ezmesin
@@ -4646,7 +4667,7 @@ function loadMoreHome() {
 }
 
 function playAllFiltered() {
-    const list = getFilteredTracks();
+    const list = state.activeCategory === "Tümü" ? trTrendTracks(20) : getFilteredTracks();
     if (list.length) {
         state.activeQueue = list;
         state.queueKind = "list";
@@ -4658,26 +4679,18 @@ function renderRecentlyPlayed() {
     const section = document.getElementById("recently-played-section");
     const listEl = document.getElementById("recently-played-list");
     if (!section || !listEl) return;
-    // Ana sayfa telifsiz: geçmiş de yalnızca CC katalogdan gösterilir
-    const items = state.recentIds.map(id => findTrackById(id)).filter(t => t && t.source === "rf");
+    // Kullanıcı hangi şarkıyı dinlediyse, son dinledikleri (her kaynak)
+    const items = state.recentIds.map(id => findTrackById(id)).filter(Boolean);
     if (!items.length) {
         section.classList.add("hidden");
         return;
     }
     section.classList.remove("hidden");
     const qk = registerQueue(items);
-    listEl.innerHTML = items.map((t, i) => {
-        const fallback = createCoverFallback(t.title, i);
-        return `
-            <div onclick="playFromQueue('${t.id}','${qk}')" class="w-28 shrink-0 cursor-pointer group">
-                <div class="w-28 h-28 rounded-2xl overflow-hidden bg-card border border-white/10 group-hover:border-brand/50 transition">
-                    <img src="${escHtml(t.cover || fallback)}" onerror="this.src='${fallback}'" alt="${escHtml(t.title)}" class="w-full h-full object-cover">
-                </div>
-                <h4 class="text-xs font-bold text-white truncate mt-1.5">${escHtml(t.title)}</h4>
-                <p class="text-[10px] text-neutral-400 truncate">${escHtml(t.artist)}</p>
-            </div>
-        `;
-    }).join("");
+    listEl.innerHTML = items.map((t, i) => buildTrackItemHTML(t, i, qk)).join("");
+    const countEl = document.getElementById("recent-count");
+    if (countEl) countEl.textContent = `${items.length} parça`;
+    refreshIcons();
 }
 
 // Türkiye trendi: mp3semti Türkçe kataloglarının indirme sıralaması
@@ -4798,6 +4811,71 @@ function searchArtist(name) {
     runTabSearch();
 }
 
+// Deezer'dan sanatçı fotoğrafı (anahtar gerekmez, proxy/native üzerinden)
+const artistPhotoCache = new Map();
+let artistPhotoRunning = false;
+
+async function deezerArtistPhoto(name) {
+    const clean = String(name || "").trim();
+    if (!clean) return "";
+    const key = normalizeKey(clean);
+    if (artistPhotoCache.has(key)) return artistPhotoCache.get(key);
+    let photo = "";
+    const url = `https://api.deezer.com/search/artist?q=${encodeURIComponent(clean)}&limit=3`;
+    try {
+        let json = null;
+        const native = mp3sNativeHttp();
+        if (native) {
+            const res = await native.get({ url, responseType: "text", connectTimeout: 8000, readTimeout: 8000, headers: { "user-agent": "Melodify" } });
+            const txt = res && res.data ? String(res.data) : "";
+            if (txt.trim().startsWith("{")) json = JSON.parse(txt);
+        } else {
+            for (const target of mp3sWebUrls(url)) {
+                try {
+                    const res = await fetch(target);
+                    if (!res.ok) continue;
+                    const txt = await res.text();
+                    if (txt && txt.trim().startsWith("{")) { json = JSON.parse(txt); break; }
+                } catch (e) {}
+            }
+        }
+        const want = normalizeKey(clean);
+        const hit = json && (json.data || []).find(a => {
+            const k = normalizeKey(a.name || "");
+            return k && (k === want || k.includes(want) || want.includes(k));
+        });
+        const pick = hit || (json && (json.data || [])[0]);
+        photo = pick ? (pick.picture_medium || pick.picture_big || pick.picture || "") : "";
+    } catch (e) {}
+    artistPhotoCache.set(key, photo);
+    return photo;
+}
+
+async function loadArtistPhotos() {
+    if (artistPhotoRunning) return;
+    const box = document.getElementById("top-artists-shelf");
+    if (!box) return;
+    const tiles = [...box.querySelectorAll("[data-artist]")];
+    if (!tiles.length) return;
+    artistPhotoRunning = true;
+    try {
+        await Promise.all(tiles.map(async el => {
+            const name = el.getAttribute("data-artist");
+            const img = el.querySelector("img");
+            if (!img || img.dataset.filled === "1") return;
+            const url = await deezerArtistPhoto(name);
+            if (!url) return;
+            img.dataset.filled = "1";
+            img.src = url;
+            img.classList.remove("hidden");
+            const ph = el.querySelector("[data-initials]");
+            if (ph) ph.classList.add("hidden");
+        }));
+    } finally {
+        artistPhotoRunning = false;
+    }
+}
+
 function renderTopArtistsShelf() {
     const box = document.getElementById("top-artists-shelf");
     if (!box) return;
@@ -4813,17 +4891,20 @@ function renderTopArtistsShelf() {
             <span class="text-[11px] font-semibold text-neutral-400">${artists.length} sanatçı</span>
         </div>
         <div class="flex gap-3.5 overflow-x-auto pb-2 scroll-smooth">
-            ${artists.map(a => `
-                <button onclick="searchArtist('${escHtml(a.name).replace(/'/g, "\\'")}')" class="w-24 shrink-0 flex flex-col items-center gap-2 active:scale-95 transition">
-                    <span class="w-20 h-20 rounded-full overflow-hidden border border-white/10 bg-card flex items-center justify-center">
-                        ${a.cover
-                            ? `<img src="${a.cover}" alt="" class="w-full h-full object-cover" loading="lazy">`
-                            : `<span class="text-lg font-extrabold text-brand">${escHtml(String(a.name).slice(0, 2).toUpperCase())}</span>`}
+            ${artists.map(a => {
+                const safeName = escHtml(a.name).replace(/'/g, "\\'");
+                const initials = escHtml(String(a.name).slice(0, 2).toUpperCase());
+                return `
+                <button onclick="searchArtist('${safeName}')" class="w-24 shrink-0 flex flex-col items-center gap-2 active:scale-95 transition">
+                    <span data-artist="${escHtml(a.name)}" class="relative w-20 h-20 rounded-full overflow-hidden border border-white/10 bg-card flex items-center justify-center">
+                        <span data-initials class="${a.cover ? "hidden" : ""} text-lg font-extrabold text-brand">${initials}</span>
+                        <img alt="" loading="lazy" class="${a.cover ? "" : "hidden"} w-full h-full object-cover absolute inset-0" ${a.cover ? `src="${a.cover}" data-filled="1"` : ""}>
                     </span>
                     <span class="text-[11px] font-bold text-neutral-200 text-center leading-tight line-clamp-2">${escHtml(a.name)}</span>
-                </button>
-            `).join("")}
+                </button>`;
+            }).join("")}
         </div>`;
+    loadArtistPhotos();
 }
 
 async function loadSpotifyShelf() {
@@ -4903,19 +4984,7 @@ function renderDiscoverShelves() {
         </div>`;
     }).filter(Boolean).join("");
 
-    // Telifsiz (CC) rafları en altta
-    const rfShelves = RF_SHELVES.map(shelf => {
-        const all = (rfTracksByShelf[shelf.id] || []).slice();
-        const list = all.slice(0, 14);
-        const qk = registerQueue(list);
-        const body = list.length
-            ? `<div class="flex gap-3.5 overflow-x-auto pb-2 scroll-smooth">${list.map((t, i) => buildVerticalCardHTML(t, i, qk)).join("")}</div>`
-            : `<div class="flex gap-3.5 overflow-x-auto pb-2">${Array.from({ length: 6 }).map(() => `<div class="w-40 h-[272px] shrink-0 rounded-2xl bg-card/60 border border-white/5 animate-pulse"></div>`).join("")}</div>`;
-        return `<div class="space-y-3">
-            <h3 class="text-lg font-extrabold text-white tracking-tight">${escHtml(shelf.title)}</h3>
-            ${body}
-        </div>`;
-    }).join("");
+    // Telifsiz (CC) rafları Keşfet'te gösterilmiyor
 
     container.innerHTML = `
         <div id="spotify-trend-shelf" class="space-y-3">
@@ -4926,8 +4995,7 @@ function renderDiscoverShelves() {
             <div class="flex gap-3.5 overflow-x-auto pb-2">${Array.from({ length: 6 }).map(() => `<div class="w-40 h-[272px] shrink-0 rounded-2xl bg-card/60 border border-white/5 animate-pulse"></div>`).join("")}</div>
         </div>
         <div id="top-artists-shelf" class="space-y-3 hidden"></div>
-        ${catShelves}
-        ${rfShelves}`;
+        ${catShelves}`;
 
     loadSpotifyShelf();
     renderTopArtistsShelf();
