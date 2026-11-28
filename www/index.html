@@ -162,10 +162,9 @@
             flex-direction: column;
             align-items: center;
             justify-content: center;
-            opacity: 0;
+            opacity: 1;
             transition: opacity 420ms ease;
         }
-        #intro-anim.play { opacity: 1; }
         #intro-anim.out { opacity: 0; }
         #intro-logo {
             width: 96px;
@@ -350,7 +349,7 @@
 <body class="antialiased">
 
 <!-- İLK AÇILIŞ TANITIMI (her açılışta) -->
-<div id="intro-anim" class="hidden" aria-hidden="true">
+<div id="intro-anim" aria-hidden="true">
     <div id="intro-logo">
         <div id="boot-bars">
             <span class="boot-bar"></span>
@@ -5914,21 +5913,20 @@ window.addEventListener("DOMContentLoaded", () => {
     finishBootSplash();
 });
 
-// Açılış: tanıtım animasyonu her seferinde oynar
+// Açılış: tanıtım animasyonu her seferinde oynar (üzeri ilk boyamadan itibaren kapalı)
 const bootStartedAt = Date.now();
 let introPlayed = false;
 function finishBootSplash() {
     if (introPlayed) return;
     introPlayed = true;
-    const wait = Math.max(0, 240 - (Date.now() - bootStartedAt));
+    const wait = Math.max(0, 120 - (Date.now() - bootStartedAt));
     setTimeout(playIntro, wait);
 }
 
 function playIntro() {
     const el = document.getElementById("intro-anim");
     if (!el) return;
-    el.classList.remove("hidden");
-    requestAnimationFrame(() => el.classList.add("play"));
+    el.classList.add("play");
     setTimeout(() => el.classList.add("out"), 1750);
     setTimeout(() => { try { el.remove(); } catch (e) {} }, 2250);
 }
