@@ -129,6 +129,68 @@
         .like-on svg {
             fill: currentColor;
         }
+        /* Açılış ekranı (boot splash) */
+        #boot-splash {
+            position: fixed;
+            inset: 0;
+            z-index: 999;
+            background: #000;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            transition: opacity 480ms ease, transform 480ms ease;
+        }
+        #boot-splash.is-hidden {
+            opacity: 0;
+            transform: scale(1.04);
+            pointer-events: none;
+        }
+        #boot-logo {
+            width: 112px;
+            height: 112px;
+            border-radius: 28px;
+            background: linear-gradient(135deg, #FF5500 0%, #FF7700 100%);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 24px 70px rgba(255, 85, 0, 0.32);
+            animation: bootLogoIn 620ms cubic-bezier(0.22, 1, 0.36, 1) both;
+        }
+        @keyframes bootLogoIn {
+            0% { transform: scale(0.82); opacity: 0; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+        #boot-bars {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            height: 52px;
+        }
+        .boot-bar {
+            width: 8px;
+            border-radius: 99px;
+            background: #fff;
+            height: 44px;
+            transform-origin: center;
+            animation: bootBar 1.05s ease-in-out infinite;
+        }
+        .boot-bar:nth-child(1) { animation-delay: 0ms; height: 30px; }
+        .boot-bar:nth-child(2) { animation-delay: 150ms; height: 46px; }
+        .boot-bar:nth-child(3) { animation-delay: 300ms; height: 38px; }
+        .boot-bar:nth-child(4) { animation-delay: 450ms; height: 24px; }
+        @keyframes bootBar {
+            0%, 100% { transform: scaleY(0.5); opacity: 0.85; }
+            50% { transform: scaleY(1); opacity: 1; }
+        }
+        #boot-title {
+            animation: bootTitleIn 700ms ease both;
+            animation-delay: 180ms;
+        }
+        @keyframes bootTitleIn {
+            0% { opacity: 0; transform: translateY(8px); }
+            100% { opacity: 1; transform: translateY(0); }
+        }
         input[type="range"] {
             -webkit-appearance: none;
             background: transparent;
@@ -233,6 +295,22 @@
     </style>
 </head>
 <body class="antialiased">
+
+<!-- AÇILIŞ EKRANI -->
+<div id="boot-splash">
+    <div id="boot-logo">
+        <div id="boot-bars">
+            <span class="boot-bar"></span>
+            <span class="boot-bar"></span>
+            <span class="boot-bar"></span>
+            <span class="boot-bar"></span>
+        </div>
+    </div>
+    <p id="boot-title" class="mt-7 text-2xl font-extrabold tracking-tight">
+        <span class="text-brand">Melodi</span><span class="text-white">fy</span><span class="text-brand">.</span>
+    </p>
+    <p class="mt-2 text-[11px] font-medium text-neutral-500">müzik hazırlanıyor…</p>
+</div>
 
 <div class="app-shell flex flex-col justify-between pb-40" id="app-container">
 
@@ -5779,7 +5857,25 @@ window.addEventListener("DOMContentLoaded", () => {
     loadRoyaltyFree();
     bootstrapMp3sCatalog();
     bootstrapLiveCatalog();
+    finishBootSplash();
 });
+
+// Açılış ekranı: en az 900 ms görünür, sonra yumuşak kapanış
+const bootStartedAt = Date.now();
+let bootFinished = false;
+function finishBootSplash() {
+    if (bootFinished) return;
+    bootFinished = true;
+    const el = document.getElementById("boot-splash");
+    if (!el) return;
+    const wait = Math.max(0, 900 - (Date.now() - bootStartedAt));
+    setTimeout(() => {
+        el.classList.add("is-hidden");
+        setTimeout(() => { try { el.remove(); } catch (e) {} }, 560);
+    }, wait);
+}
+// Emniyet: bir şey takılırsa 4 sn sonra yine de aç
+setTimeout(finishBootSplash, 4000);
 </script>
 </body>
 </html>
