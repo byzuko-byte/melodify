@@ -4757,7 +4757,7 @@ async function spotifyPlaylist(key) {
                     artist,
                     category: "Spotify",
                     duration: Math.round((Number(t.duration) || 0) / 1000),
-                    badge: def.badge,
+                    badge: "",
                     cover: "",
                     audioUrl: "",
                     source: "spotify",
@@ -4931,7 +4931,7 @@ async function loadSpotifyShelf() {
                 <i data-lucide="flame" class="w-4 h-4 text-brand shrink-0"></i>
                 <h3 class="text-lg font-extrabold text-white tracking-tight truncate">Türkiye'de Trend</h3>
             </div>
-            <span class="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400">Spotify Top 50</span>
+            <span class="shrink-0 text-[11px] font-semibold text-neutral-400">${list.length} şarkı</span>
         </div>
         <div class="flex gap-3.5 overflow-x-auto pb-2 scroll-smooth">
             ${list.slice(0, 20).map((t, i) => buildVerticalCardHTML(t, i, qk)).join("")}
