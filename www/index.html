@@ -2725,6 +2725,95 @@ function scheduleRender() {
     }, 700);
 }
 
+// --- Kapak görselleri (Deezer) ----------------------------------------------
+const coverCache = new Map();       // "artist|title" → url
+const coverPending = new Set();
+const coverJobs = [];
+let coverActive = 0;
+
+async function deezerTrackCover(artist, title) {
+    const q = `${artist || ""} ${title || ""}`.trim();
+    if (!q) return "";
+    const url = `https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=3`;
+    let json = null;
+    try {
+        const native = mp3sNativeHttp();
+        if (native) {
+            const res = await native.get({ url, responseType: "text", connectTimeout: 8000, readTimeout: 8000, headers: { "user-agent": "Melodify" } });
+            const txt = res && res.data ? String(res.data) : "";
+            if (txt.trim().startsWith("{")) json = JSON.parse(txt);
+        } else {
+            for (const target of mp3sWebUrls(url)) {
+                try {
+                    const res = await fetch(target);
+                    if (!res.ok) continue;
+                    const txt = await res.text();
+                    if (txt && txt.trim().startsWith("{")) { json = JSON.parse(txt); break; }
+                } catch (e) {}
+            }
+        }
+    } catch (e) {
+        return "";
+    }
+    const rows = (json && json.data) || [];
+    if (!rows.length) return "";
+    const wantA = normalizeKey(artist || "");
+    const wantT = normalizeKey(title || "");
+    const hit = rows.find(r => {
+        const ra = normalizeKey(r.artist?.name || "");
+        const rt = normalizeKey(r.title || "");
+        return (wantT && rt && (rt === wantT || rt.includes(wantT))) && (!wantA || ra.includes(wantA) || wantA.includes(ra));
+    }) || rows[0];
+    const album = hit && hit.album;
+    return (album && (album.cover_medium || album.cover_big || album.cover)) || (hit && hit.artist?.picture_medium) || "";
+}
+
+function pumpCoverJobs() {
+    while (coverActive < 2 && coverJobs.length) {
+        const track = coverJobs.shift();
+        coverActive += 1;
+        setTimeout(async () => {
+            const key = normalizeKey(`${track.artist} ${track.title}`);
+            try {
+                let url = coverCache.get(key);
+                if (url === undefined) {
+                    url = await deezerTrackCover(track.artist, track.title);
+                    coverCache.set(key, url || "");
+                }
+                if (url) {
+                    track.cover = url;
+                    const cur = state.currentTrack;
+                    if (cur && cur.id === track.id) {
+                        const full = document.getElementById("full-cover");
+                        const mini = document.getElementById("mini-cover");
+                        if (full) full.src = url;
+                        if (mini) mini.src = url;
+                    }
+                    scheduleRender();
+                }
+            } finally {
+                coverPending.delete(key);
+                coverActive -= 1;
+                pumpCoverJobs();
+            }
+        }, 120);
+    }
+}
+
+// Kapak yoksa arka planda tamamla (görünür listelerden çağrılır)
+function queueCoverFor(track) {
+    if (!track || !track.title) return;
+    if (track.cover && /^https?:/.test(track.cover)) return;
+    const key = normalizeKey(`${track.artist} ${track.title}`);
+    const hit = coverCache.get(key);
+    if (hit) { if (hit) track.cover = hit; return; }
+    if (coverPending.has(key)) return;
+    if (coverJobs.length > 60) return;
+    coverPending.add(key);
+    coverJobs.push(track);
+    pumpCoverJobs();
+}
+
 function encodeTrack(t) {
     return [t.id.replace(/^au-/, ""), t.title, t.artist, t.category, t.duration, t.cover || ""];
 }
@@ -4466,6 +4555,7 @@ function renderTop10Carousel() {
     if (!container) return;
 
     const paint = (list) => {
+        list.forEach(queueCoverFor);
         const qk = registerQueue(list);
         container.innerHTML = list.map((t, idx) => {
             const fallback = createCoverFallback(t.title, idx);
@@ -4510,6 +4600,7 @@ function scrollTop10(delta) {
 }
 
 function buildTrackItemHTML(track, idx = 0, queueKey = "", removeAction = "") {
+    queueCoverFor(track);
     const fallback = createCoverFallback(track.title, idx);
     const isCurrent = state.currentTrack && state.currentTrack.id === track.id;
     const playCall = queueKey ? `playFromQueue('${track.id}','${queueKey}')` : `playTrack('${track.id}')`;
@@ -4538,6 +4629,7 @@ function buildTrackItemHTML(track, idx = 0, queueKey = "", removeAction = "") {
 }
 
 function buildVerticalCardHTML(track, idx = 0, queueKey = "") {
+    queueCoverFor(track);
     const fallback = createCoverFallback(track.title, idx);
     const playCall = queueKey ? `playFromQueue('${track.id}','${queueKey}')` : `playTrack('${track.id}')`;
     const saved = state.savedIds.includes(track.id);
@@ -5530,6 +5622,7 @@ function renderFullPlayerRelated() {
         return;
     }
     const list = fullRelatedRows();
+    list.forEach(queueCoverFor);
     if (countEl) countEl.textContent = list.length ? `${list.length} parça` : "";
     if (!list.length) {
         box.innerHTML = `<p class="text-[11px] text-neutral-500 py-3">Sırada başka parça yok.</p>`;
