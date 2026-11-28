@@ -3553,7 +3553,7 @@ function dominantArtist(list) {
 // Çalan parçanın sanatçısından yeni bir sıra kur
 async function ensureRelatedQueue(track) {
     if (!track) return;
-    if (state.queueKind === "playlist" || state.queueKind === "downloads") return;   // liste sırası korunur
+    if (state.queueKind === "playlist" || state.queueKind === "downloads" || state.queueKind === "artist") return;   // liste sırası korunur
     const artistName = (track.artist && track.artist !== "YouTube") ? track.artist : dominantArtist(state.activeQueue);
     if (!artistName) return;
     // Sanatçısı çözülmemiş parçada ismi tamamla (oynatıcıda "YouTube" yazmasın)
@@ -4797,6 +4797,48 @@ function topArtists(limit = 12) {
         .slice(0, limit);
 }
 
+// Katalogdaki sanatçı parçaları (popülerliğe göre)
+function artistCatalogTracks(name) {
+    const out = [];
+    const seen = new Set();
+    ["turkce", "pop", "rap", "arabesk", "rock", "kurtce", "yabanci"].forEach(k => {
+        (mp3sTracksByKey[k] || []).forEach(t => {
+            if (!t || !t.id || seen.has(t.id)) return;
+            if (!sameArtistName(t.artist, name)) return;
+            seen.add(t.id);
+            out.push(t);
+        });
+    });
+    return out.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+}
+
+// Sanatçıya basınca: parçasını çal + sıradaki şarkılar onun parçaları olsun
+async function openArtist(name) {
+    const q = String(name || "").trim();
+    if (!q) return;
+    showToast(`${q} hazırlanıyor…`);
+    let list = artistCatalogTracks(q);
+    if (list.length < 3) {
+        try {
+            const found = await ytSearchTracks(q, { target: 30 });
+            found.forEach(t => {
+                if (!t || !sameArtistName(t.artist, q)) return;
+                if (list.some(x => x.id === t.id)) return;
+                if (!state.catalog.some(x => x.id === t.id)) state.catalog.push(t);
+                list.push(t);
+            });
+        } catch (e) {}
+    }
+    if (!list.length) {
+        showToast(`${q} için parça bulunamadı`);
+        return;
+    }
+    state.activeQueue = list.slice(0, 50);
+    state.queueKind = "artist";
+    await playTrack(list[0].id);
+    openFullPlayer();
+}
+
 function searchArtist(name) {
     const q = String(name || "").trim();
     if (!q) return;
@@ -4895,7 +4937,7 @@ function renderTopArtistsShelf() {
                 const safeName = escHtml(a.name).replace(/'/g, "\\'");
                 const initials = escHtml(String(a.name).slice(0, 2).toUpperCase());
                 return `
-                <button onclick="searchArtist('${safeName}')" class="w-24 shrink-0 flex flex-col items-center gap-2 active:scale-95 transition">
+                <button onclick="openArtist('${safeName}')" class="w-24 shrink-0 flex flex-col items-center gap-2 active:scale-95 transition">
                     <span data-artist="${escHtml(a.name)}" class="relative w-20 h-20 rounded-full overflow-hidden border border-white/10 bg-card flex items-center justify-center">
                         <span data-initials class="${a.cover ? "hidden" : ""} text-lg font-extrabold text-brand">${initials}</span>
                         <img alt="" loading="lazy" class="${a.cover ? "" : "hidden"} w-full h-full object-cover absolute inset-0" ${a.cover ? `src="${a.cover}" data-filled="1"` : ""}>
