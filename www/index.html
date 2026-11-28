@@ -435,12 +435,17 @@
 
         <!-- 4. SEKME: İNDİRİLENLER -->
         <section id="tab-downloads" class="hidden space-y-6">
-            <div class="flex items-center justify-between">
-                <div>
+            <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
                     <p class="text-xs font-medium text-neutral-400">Cihaz Depolama &amp; Çevrimdışı Arşiv</p>
                     <h2 class="text-2xl font-extrabold text-white mt-0.5">İndirilenler</h2>
                 </div>
-                <span class="px-3 py-1 rounded-full bg-card border border-brand/40 text-xs font-bold text-brand" id="saved-count-label">0 parça</span>
+                <div class="flex flex-col items-end gap-2 shrink-0">
+                    <span class="px-3 py-1 rounded-full bg-card border border-brand/40 text-xs font-bold text-brand" id="saved-count-label">0 parça</span>
+                    <button onclick="playAllDownloads()" class="px-3.5 py-2 rounded-full orange-gradient text-white text-[11px] font-extrabold flex items-center gap-1.5 shadow-lg shadow-brand/30 active:scale-95 transition">
+                        <i data-lucide="play" class="w-3.5 h-3.5 fill-white"></i> Tümünü Çal
+                    </button>
+                </div>
             </div>
 
             <div class="space-y-2.5" id="downloads-tracks-list">
@@ -3506,7 +3511,7 @@ function dominantArtist(list) {
 // Çalan parçanın sanatçısından yeni bir sıra kur
 async function ensureRelatedQueue(track) {
     if (!track) return;
-    if (state.queueKind === "playlist") return;   // liste sırası korunur
+    if (state.queueKind === "playlist" || state.queueKind === "downloads") return;   // liste sırası korunur
     const artistName = (track.artist && track.artist !== "YouTube") ? track.artist : dominantArtist(state.activeQueue);
     if (!artistName) return;
     // Sanatçısı çözülmemiş parçada ismi tamamla (oynatıcıda "YouTube" yazmasın)
@@ -3962,7 +3967,20 @@ async function downloadTrackItem(trackId, event) {
     state.savedTracksMeta[track.id] = track;
     saveState();
     renderAllViews();
+    renderFullPlayerRelated();
     showToast(`"${track.title}" çevrimdışı arşive kaydedildi`);
+}
+
+function playAllDownloads() {
+    const tracks = state.savedIds.map(id => findTrackById(id)).filter(Boolean);
+    if (!tracks.length) {
+        showToast("İndirilen parça yok");
+        return;
+    }
+    state.activeQueue = tracks;
+    state.queueKind = "downloads";
+    playTrack(tracks[0].id);
+    showToast(`${tracks.length} parça sıraya alındı`);
 }
 
 function toggleDownloadCurrent() {
@@ -5130,17 +5148,24 @@ function renderFullPlayerRelated() {
         box.innerHTML = `<p class="text-[11px] text-neutral-500 py-3">Sırada başka parça yok.</p>`;
         return;
     }
-    box.innerHTML = list.map(t => `
-        <button onclick="playFromPlayerRelated('${t.id}')" class="w-full flex items-center gap-3 p-2 rounded-xl hover:bg-white/5 active:scale-[0.99] text-left transition">
-            <img src="${t.cover || createCoverFallback(t.title, 0)}" alt="" loading="lazy"
-                 class="w-11 h-11 rounded-lg object-cover shrink-0 border border-white/10">
-            <span class="min-w-0 flex-1">
-                <span class="block text-[13px] font-bold text-white truncate">${escHtml(t.title)}</span>
-                <span class="block text-[11px] text-neutral-400 truncate">${escHtml(t.artist)}${t.duration ? " · " + formatDuration(t.duration) : ""}</span>
-            </span>
-            <i data-lucide="play" class="w-4 h-4 text-neutral-400 shrink-0"></i>
-        </button>
-    `).join("");
+    box.innerHTML = list.map(t => {
+        const saved = state.savedIds.includes(t.id);
+        return `
+        <div class="w-full flex items-center gap-2 p-2 rounded-xl hover:bg-white/5 transition">
+            <button onclick="playFromPlayerRelated('${t.id}')" class="flex items-center gap-3 flex-1 min-w-0 text-left active:scale-[0.99]">
+                <img src="${t.cover || createCoverFallback(t.title, 0)}" alt="" loading="lazy"
+                     class="w-11 h-11 rounded-lg object-cover shrink-0 border border-white/10">
+                <span class="min-w-0 flex-1">
+                    <span class="block text-[13px] font-bold text-white truncate">${escHtml(t.title)}</span>
+                    <span class="block text-[11px] text-neutral-400 truncate">${escHtml(t.artist)}${t.duration ? " · " + formatDuration(t.duration) : ""}</span>
+                </span>
+            </button>
+            <button onclick="downloadTrackItem('${t.id}', event)" aria-label="İndir"
+                    class="p-2 rounded-full ${saved ? "bg-brand/20 text-brand" : "bg-white/5 text-neutral-300"} active:scale-90 transition shrink-0">
+                <i data-lucide="${saved ? "check-circle" : "download"}" class="w-4 h-4"></i>
+            </button>
+        </div>`;
+    }).join("");
     refreshIcons();
 }
 
