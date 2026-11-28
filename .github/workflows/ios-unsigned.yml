@@ -1,0 +1,66 @@
+name: iOS unsigned IPA
+
+# İmzasız .ipa üretir: Apple hesabı gerekmez.
+# İndirilen dosya Sideloadly / AltStore ile kendi Apple ID'nle imzalanıp kurulur (7 gün).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Bağımlılıklar
+        run: npm ci
+
+      - name: Web varlıklarını hazırla
+        run: npm run build:css && npx cap copy ios
+
+      - name: Xcode sürümü
+        run: xcodebuild -version
+
+      - name: SPM paketleri
+        run: |
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -resolvePackageDependencies
+
+      - name: Archive (imzasız)
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            archive
+
+      - name: .ipa paketle
+        run: |
+          APP=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -1)
+          echo "app: $APP"
+          rm -rf "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          zip -qr Melodify-unsigned.ipa Payload
+          ls -lh Melodify-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Melodify-unsigned-ipa
+          path: ${{ runner.temp }}/Melodify-unsigned.ipa
+          retention-days: 30

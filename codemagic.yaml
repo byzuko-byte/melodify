@@ -1,0 +1,96 @@
+workflows:
+  # 1) İmzasız IPA — Apple hesabı gerekmez, Sideloadly ile kurulur
+  ios-unsigned:
+    name: iOS unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      node: 22
+      xcode: latest
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+    scripts:
+      - name: Bağımlılıklar
+        script: npm ci
+      - name: Web varlıkları
+        script: npm run build:css && npx cap copy ios
+      - name: SPM paketleri
+        script: xcodebuild -project ios/App/App.xcodeproj -scheme App -resolvePackageDependencies
+      - name: Archive
+        script: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$CM_BUILD_DIR/App.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            archive
+      - name: IPA paketle
+        script: |
+          APP=$(find "$CM_BUILD_DIR/App.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -1)
+          mkdir -p "$CM_BUILD_DIR/Payload"
+          cp -R "$APP" "$CM_BUILD_DIR/Payload/"
+          cd "$CM_BUILD_DIR" && zip -qr Melodify-unsigned.ipa Payload
+    artifacts:
+      - Melodify-unsigned.ipa
+
+  # 2) Ad Hoc imzalı IPA — 100 cihaz, incelemesiz, "linke tıkla kur" sayfası için
+  ios-adhoc:
+    name: iOS Ad Hoc IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    integrations:
+      app_store_connect: MelodifyASC   # Codemagic > Teams > Integrations'ta oluşturulacak
+    environment:
+      node: 22
+      xcode: latest
+      ios_signing:
+        distribution_type: ad_hoc
+        bundle_identifier: com.melodify.musicapp
+    scripts:
+      - name: Bağımlılıklar
+        script: npm ci
+      - name: Web varlıkları
+        script: npm run build:css && npx cap copy ios
+      - name: Profili uygula
+        script: |
+          xcode-project use-profiles
+      - name: Archive
+        script: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$CM_BUILD_DIR/App.xcarchive" \
+            -allowProvisioningUpdates \
+            archive
+      - name: IPA export
+        script: |
+          cat > "$CM_BUILD_DIR/export.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>ad-hoc</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>stripSwiftSymbols</key><true/>
+            <key>compileBitcode</key><false/>
+            <key>destination</key><string>export</string>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive \
+            -archivePath "$CM_BUILD_DIR/App.xcarchive" \
+            -exportOptionsPlist "$CM_BUILD_DIR/export.plist" \
+            -exportPath "$CM_BUILD_DIR/export" \
+            -allowProvisioningUpdates
+          ls -lh "$CM_BUILD_DIR/export"
+    artifacts:
+      - $CM_BUILD_DIR/export/*.ipa
+      - $CM_BUILD_DIR/export/*.plist
