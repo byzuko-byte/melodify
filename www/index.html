@@ -5160,6 +5160,10 @@ function renderFullPlayerRelated() {
                     <span class="block text-[11px] text-neutral-400 truncate">${escHtml(t.artist)}${t.duration ? " · " + formatDuration(t.duration) : ""}</span>
                 </span>
             </button>
+            <button onclick="playFromPlayerRelated('${t.id}')" aria-label="Çal"
+                    class="p-2 rounded-full bg-white/5 text-neutral-200 active:scale-90 transition shrink-0">
+                <i data-lucide="play" class="w-4 h-4 fill-current"></i>
+            </button>
             <button onclick="downloadTrackItem('${t.id}', event)" aria-label="İndir"
                     class="p-2 rounded-full ${saved ? "bg-brand/20 text-brand" : "bg-white/5 text-neutral-300"} active:scale-90 transition shrink-0">
                 <i data-lucide="${saved ? "check-circle" : "download"}" class="w-4 h-4"></i>
