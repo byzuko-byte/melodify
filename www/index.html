@@ -602,9 +602,9 @@
     </nav>
 
     <!-- TAM EKRAN OYNATICI MODALI -->
-    <div id="full-player-modal" class="fixed inset-0 z-50 bg-obsidian fullplayer-bg flex flex-col justify-between p-6 max-w-[780px] mx-auto translate-y-full transition-transform duration-300 ease-out">
+    <div id="full-player-modal" class="fixed inset-0 z-50 bg-obsidian fullplayer-bg flex flex-col p-6 max-w-[780px] mx-auto translate-y-full transition-transform duration-300 ease-out">
         <!-- Üst Kontroller -->
-        <div class="flex items-center justify-between">
+        <div class="flex items-center justify-between shrink-0">
             <button onclick="closeFullPlayer()" class="w-10 h-10 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-white transition">
                 <i data-lucide="chevron-down" class="w-6 h-6"></i>
             </button>
@@ -616,8 +616,11 @@
             </button>
         </div>
 
+        <!-- Kaydırılabilir gövde: kapak + kontroller + sıradaki şarkılar -->
+        <div id="full-player-scroll" class="flex-1 min-h-0 overflow-y-auto overscroll-contain pt-4 pb-1">
+
         <!-- Büyük Albüm Kapağı & Görünür YouTube Video/Tam Şarkı Çerçevesi -->
-        <div class="my-auto flex flex-col items-center w-full">
+        <div class="flex flex-col items-center w-full py-6">
             <div id="cover-art-box" class="w-64 h-64 sm:w-72 sm:h-72 rounded-3xl overflow-hidden shadow-[0_24px_64px_rgba(255,85,0,0.28)] border border-white/15 relative bg-card">
                 <img id="full-cover" src="https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=500&q=80" 
                      onerror="this.src='https://placehold.co/500x500/181822/FF5500?text=Melodify'"
@@ -677,6 +680,16 @@
                     <i data-lucide="repeat" class="w-5 h-5"></i>
                 </button>
             </div>
+
+            <!-- Sıradaki / benzer şarkılar (YouTube Music tarzı) -->
+            <div class="pt-2 pb-6 space-y-2.5">
+                <div class="flex items-center justify-between">
+                    <h3 class="text-sm font-extrabold text-white tracking-tight">Sıradaki şarkılar</h3>
+                    <span class="text-[11px] font-semibold text-neutral-400" id="full-related-count"></span>
+                </div>
+                <div id="full-related-list" class="space-y-1"></div>
+            </div>
+        </div>
         </div>
     </div>
 
@@ -3445,8 +3458,9 @@ function sameArtistName(a, b) {
     return x.length >= 4 && y.length >= 4 && (x.includes(y) || y.includes(x));
 }
 
-async function relatedTracksFor(track) {
-    const key = artistKeyOf(track.artist);
+async function relatedTracksFor(track, artistOverride) {
+    const artistName = artistOverride || track.artist;
+    const key = artistKeyOf(artistName);
     if (!key) return [];
     const cached = relatedCache.get(key);
     if (cached && Date.now() - cached.ts < 10 * 60 * 1000) return cached.list;
@@ -3455,7 +3469,7 @@ async function relatedTracksFor(track) {
     const out = [];
     const push = (t) => {
         if (!t || seen.has(t.id)) return;
-        if (!sameArtistName(t.artist, track.artist)) return;
+        if (!sameArtistName(t.artist, artistName)) return;
         seen.add(t.id);
         out.push(t);
     };
@@ -3465,7 +3479,7 @@ async function relatedTracksFor(track) {
 
     if (out.length < 8) {
         try {
-            const found = await ytSearchTracks(track.artist, { target: 30 });
+            const found = await ytSearchTracks(artistName, { target: 30 });
             found.forEach(push);
         } catch (e) {}
     }
@@ -3474,16 +3488,39 @@ async function relatedTracksFor(track) {
     return out;
 }
 
+// Sıradaki parçaların çoğunluğunun sanatçısı (başlıkta sanatçı yoksa)
+function dominantArtist(list) {
+    const counts = new Map();
+    (list || []).forEach(t => {
+        const k = artistKeyOf(t.artist);
+        if (!k || !t.artist || t.artist === "YouTube") return;
+        const cur = counts.get(k) || { n: 0, name: t.artist };
+        cur.n += 1;
+        counts.set(k, cur);
+    });
+    let best = null;
+    counts.forEach(v => { if (!best || v.n > best.n) best = v; });
+    return best ? best.name : "";
+}
+
 // Çalan parçanın sanatçısından yeni bir sıra kur
 async function ensureRelatedQueue(track) {
-    if (!track || !track.artist || track.artist === "YouTube") return;
+    if (!track) return;
     if (state.queueKind === "playlist") return;   // liste sırası korunur
-    const list = await relatedTracksFor(track);
+    const artistName = (track.artist && track.artist !== "YouTube") ? track.artist : dominantArtist(state.activeQueue);
+    if (!artistName) return;
+    // Sanatçısı çözülmemiş parçada ismi tamamla (oynatıcıda "YouTube" yazmasın)
+    if ((!track.artist || track.artist === "YouTube") && artistName) {
+        track.artist = artistName;
+        if (state.currentTrack === track) updatePlayerMetadataUI(track);
+    }
+    const list = await relatedTracksFor(track, artistName);
     if (list.length < 2) return;
     if (!state.currentTrack || state.currentTrack.id !== track.id) return;
     const queue = [track, ...list.filter(t => t.id !== track.id)].slice(0, 50);
     if (queue.length < 2) return;
     state.activeQueue = queue;
+    renderFullPlayerRelated();
 }
 
 async function nextTrack() {
@@ -4237,6 +4274,7 @@ function updatePlayerMetadataUI(track) {
     }
 
     syncMediaSessionMetadata(track);
+    renderFullPlayerRelated();
 }
 
 function syncMediaSessionMetadata(track) {
@@ -5008,6 +5046,16 @@ async function runTabSearch(silent) {
         }
         const more = document.getElementById("tab-search-more");
         if (more) more.classList.toggle("hidden", state.tabSearchList.length < 10);
+
+        // Çalan parçanın sanatçısı hâlâ "YouTube" ise güncel sonuçtan tamamla
+        const cur = state.currentTrack;
+        if (cur && cur.source === "youtube" && (!cur.artist || cur.artist === "YouTube")) {
+            const match = state.tabSearchList.find(x => x.videoId && x.videoId === cur.videoId);
+            if (match && match.artist && match.artist !== "YouTube") {
+                cur.artist = match.artist;
+                updatePlayerMetadataUI(cur);
+            }
+        }
         if (!silent) {
             setTabSearchStatus(state.tabSearchList.length ? `${state.tabSearchList.length} sonuç` : "");
             setTimeout(() => setTabSearchStatus(""), 900);
@@ -5040,6 +5088,67 @@ async function loadMoreTabSearch() {
 
 function openFullPlayer() {
     document.getElementById("full-player-modal")?.classList.remove("translate-y-full");
+    const scroller = document.getElementById("full-player-scroll");
+    if (scroller) scroller.scrollTop = 0;
+    renderFullPlayerRelated();
+}
+
+// --- Tam ekran oynatıcıda "Sıradaki şarkılar" -------------------------------
+function fullRelatedRows() {
+    const cur = state.currentTrack;
+    const q = Array.isArray(state.activeQueue) ? state.activeQueue : [];
+    const out = [];
+    const seen = new Set();
+    const push = (t) => {
+        if (!t || seen.has(t.id)) return;
+        if (cur && t.id === cur.id) return;
+        seen.add(t.id);
+        out.push(t);
+    };
+    const idx = cur ? q.findIndex(t => t.id === cur.id) : -1;
+    if (idx >= 0) {
+        for (let k = 1; k < q.length && out.length < 20; k++) push(q[(idx + k) % q.length]);
+    } else {
+        q.forEach(t => { if (out.length < 20) push(t); });
+    }
+    return out;
+}
+
+function renderFullPlayerRelated() {
+    const box = document.getElementById("full-related-list");
+    if (!box) return;
+    const countEl = document.getElementById("full-related-count");
+    const cur = state.currentTrack;
+    if (!cur) {
+        box.innerHTML = "";
+        if (countEl) countEl.textContent = "";
+        return;
+    }
+    const list = fullRelatedRows();
+    if (countEl) countEl.textContent = list.length ? `${list.length} parça` : "";
+    if (!list.length) {
+        box.innerHTML = `<p class="text-[11px] text-neutral-500 py-3">Sırada başka parça yok.</p>`;
+        return;
+    }
+    box.innerHTML = list.map(t => `
+        <button onclick="playFromPlayerRelated('${t.id}')" class="w-full flex items-center gap-3 p-2 rounded-xl hover:bg-white/5 active:scale-[0.99] text-left transition">
+            <img src="${t.cover || createCoverFallback(t.title, 0)}" alt="" loading="lazy"
+                 class="w-11 h-11 rounded-lg object-cover shrink-0 border border-white/10">
+            <span class="min-w-0 flex-1">
+                <span class="block text-[13px] font-bold text-white truncate">${escHtml(t.title)}</span>
+                <span class="block text-[11px] text-neutral-400 truncate">${escHtml(t.artist)}${t.duration ? " · " + formatDuration(t.duration) : ""}</span>
+            </span>
+            <i data-lucide="play" class="w-4 h-4 text-neutral-400 shrink-0"></i>
+        </button>
+    `).join("");
+    refreshIcons();
+}
+
+function playFromPlayerRelated(trackId) {
+    const t = findTrackById(trackId);
+    if (!t) return;
+    playTrack(t.id);
+    renderFullPlayerRelated();
 }
 
 function closeFullPlayer() {
