@@ -268,6 +268,21 @@
             0% { opacity: 0; transform: translateY(6px); }
             100% { opacity: 1; transform: translateY(0); }
         }
+        #intro-by {
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: calc(30px + env(safe-area-inset-bottom, 0px));
+            text-align: center;
+            font-size: 13px;
+            font-weight: 800;
+            letter-spacing: 0.12em;
+            opacity: 0;
+        }
+        #intro-anim.play #intro-by {
+            animation: introTagIn 600ms ease both;
+            animation-delay: 1020ms;
+        }
         input[type="range"] {
             -webkit-appearance: none;
             background: transparent;
@@ -403,6 +418,7 @@
         <span class="text-brand">M</span><span class="text-brand">e</span><span class="text-brand">l</span><span class="text-brand">o</span><span class="text-brand">d</span><span class="text-brand">i</span><span class="text-white">f</span><span class="text-white">y</span><span class="text-brand">.</span>
     </div>
     <p id="intro-tag">tüm müzik, tek yerde</p>
+    <p id="intro-by"><span class="text-brand">by</span><span class="text-white">zuko</span></p>
 </div>
 
 <div class="app-shell flex flex-col justify-between pb-40" id="app-container">
