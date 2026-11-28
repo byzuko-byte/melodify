@@ -304,7 +304,7 @@
                         </button>
                     </div>
                 </div>
-                <div id="top10-carousel" class="flex items-end gap-4 overflow-x-auto pb-2 pt-1 scroll-smooth">
+                <div id="top10-carousel" data-hscroll="top10" class="flex items-end gap-4 overflow-x-auto pb-2 pt-1 scroll-smooth">
                     <!-- JS ile 1-10 arası doldurulur -->
                 </div>
             </div>
@@ -2725,6 +2725,16 @@ function scheduleRender() {
     }, 700);
 }
 
+// Kapak çözümü gibi sık tetiklenen güncellemeler: render'ı seyrelt
+let coverRepaintTimer = null;
+function scheduleCoverRepaint() {
+    if (coverRepaintTimer) return;
+    coverRepaintTimer = setTimeout(() => {
+        coverRepaintTimer = null;
+        renderAllViews();
+    }, 2500);
+}
+
 // --- Kapak görselleri (Deezer) ----------------------------------------------
 const coverCache = new Map();       // "artist|title" → url
 const coverPending = new Set();
@@ -2789,7 +2799,7 @@ function pumpCoverJobs() {
                         if (full) full.src = url;
                         if (mini) mini.src = url;
                     }
-                    scheduleRender();
+                    scheduleCoverRepaint();
                 }
             } finally {
                 coverPending.delete(key);
@@ -5037,7 +5047,7 @@ function renderTopArtistsShelf() {
             <h3 class="text-lg font-extrabold text-white tracking-tight">En Çok Dinlenen Sanatçılar</h3>
             <span class="text-[11px] font-semibold text-neutral-400">${artists.length} sanatçı</span>
         </div>
-        <div class="flex gap-3.5 overflow-x-auto pb-2 scroll-smooth">
+        <div data-hscroll="artists" class="flex gap-3.5 overflow-x-auto pb-2 scroll-smooth">
             ${artists.map(a => {
                 const safeName = escHtml(a.name).replace(/'/g, "\\'");
                 const initials = escHtml(String(a.name).slice(0, 2).toUpperCase());
@@ -5080,7 +5090,7 @@ async function loadSpotifyShelf() {
             </div>
             <span class="shrink-0 text-[11px] font-semibold text-neutral-400">${list.length} şarkı</span>
         </div>
-        <div class="flex gap-3.5 overflow-x-auto pb-2 scroll-smooth">
+        <div data-hscroll="spotify" class="flex gap-3.5 overflow-x-auto pb-2 scroll-smooth">
             ${list.slice(0, 20).map((t, i) => buildVerticalCardHTML(t, i, qk)).join("")}
         </div>
         <button onclick="openSpotifyTrendList('tr')" class="w-full py-2.5 rounded-2xl bg-white/5 border border-white/10 text-[11px] font-bold text-neutral-200 active:scale-[0.99] transition">
@@ -5125,7 +5135,7 @@ function renderDiscoverShelves() {
         const qk = registerQueue(list);
         return `<div class="space-y-3">
             <h3 class="text-lg font-extrabold text-white tracking-tight">${escHtml(def.title)}</h3>
-            <div class="flex gap-3.5 overflow-x-auto pb-2 scroll-smooth">
+            <div data-hscroll="cat-${def.key}" class="flex gap-3.5 overflow-x-auto pb-2 scroll-smooth">
                 ${list.map((t, i) => buildVerticalCardHTML(t, i, qk)).join("")}
             </div>
         </div>`;
@@ -5724,18 +5734,34 @@ function loadState() {
 }
 
 function renderAllViews() {
+    // Kullanıcı ekranda kaydırırken listeyi yeniden kurma (kaydırma sıfırlanmasın)
+    if (typeof userTouching === "undefined") window.userTouching = false;
+    // Yatay kaydırma konumlarını koru (yeniden render sırasında başa atmasın)
+    const hScroll = {};
+    document.querySelectorAll("[data-hscroll]").forEach(el => {
+        const k = el.getAttribute("data-hscroll");
+        if (k) hScroll[k] = el.scrollLeft;
+    });
     renderTop10Carousel();
     renderCategories();
     renderHomeQuickPicks();
     renderRecentlyPlayed();
-    renderDiscoverShelves();
+    if (!window.userTouching) renderDiscoverShelves();
     renderPlaylists();
     renderDownloads();
     renderAccountStats();
     refreshIcons();
+    document.querySelectorAll("[data-hscroll]").forEach(el => {
+        const k = el.getAttribute("data-hscroll");
+        if (k && hScroll[k]) el.scrollLeft = hScroll[k];
+    });
 }
 
 window.addEventListener("DOMContentLoaded", () => {
+    // Kaydırma sırasında listeleri yeniden kurmayalım
+    document.addEventListener("touchstart", () => { window.userTouching = true; }, { passive: true });
+    document.addEventListener("touchend", () => { setTimeout(() => { window.userTouching = false; }, 500); }, { passive: true });
+    document.addEventListener("touchcancel", () => { setTimeout(() => { window.userTouching = false; }, 300); }, { passive: true });
     loadState();
     loadAllOfflineBlobs();
     registerMediaSessionHandlers();
