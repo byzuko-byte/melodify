@@ -125,6 +125,8 @@
         }
         .ctl-active {
             background: rgba(255, 85, 0, 0.14);
+            border-radius: 999px;
+            box-shadow: 0 0 18px rgba(255, 85, 0, 0.18);
         }
         .like-on svg {
             fill: currentColor;
@@ -2872,30 +2874,76 @@ const coverPending = new Set();
 const coverJobs = [];
 let coverActive = 0;
 
+// Genel JSON getirici: native → doğrudan → proxy zinciri
+async function httpJson(url, timeout = 8000) {
+    const native = mp3sNativeHttp();
+    if (native) {
+        try {
+            const res = await native.get({
+                url, responseType: "text", connectTimeout: timeout, readTimeout: timeout,
+                headers: { "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1" }
+            });
+            const txt = res && res.data ? String(res.data).trim() : "";
+            if (txt.startsWith("{") || txt.startsWith("[")) return JSON.parse(txt);
+        } catch (e) {}
+    }
+    try {
+        const res = await fetch(url);
+        if (res.ok) {
+            const txt = (await res.text()).trim();
+            if (txt.startsWith("{") || txt.startsWith("[")) return JSON.parse(txt);
+        }
+    } catch (e) {}
+    for (const target of mp3sWebUrls(url)) {
+        try {
+            const res = await fetch(target);
+            if (!res.ok) continue;
+            const txt = (await res.text()).trim();
+            if (txt.startsWith("{") || txt.startsWith("[")) return JSON.parse(txt);
+        } catch (e) {}
+    }
+    return null;
+}
+
+// iTunes (CORS açık) — şarkı kapağı için güvenilir kaynak
+async function itunesCover(artist, title) {
+    const term = `${artist || ""} ${title || ""}`.trim();
+    if (!term) return "";
+    const json = await httpJson(`https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=3`, 8000);
+    const rows = (json && json.results) || [];
+    if (!rows.length) return "";
+    const wantT = normalizeKey(title || "");
+    const hit = rows.find(r => {
+        const rt = normalizeKey(r.trackName || "");
+        return wantT && rt && (rt === wantT || rt.includes(wantT) || wantT.includes(rt));
+    }) || rows[0];
+    const art = hit && hit.artworkUrl100;
+    return art ? String(art).replace("100x100", "600x600") : "";
+}
+
+// Wikipedia (CORS açık) — sanatçı fotoğrafı için yedek
+async function wikiArtistPhoto(name) {
+    const clean = String(name || "").trim();
+    if (!clean) return "";
+    for (const host of ["tr.wikipedia.org", "en.wikipedia.org"]) {
+        const json = await httpJson(`https://${host}/w/api.php?action=query&format=json&prop=pageimages&piprop=thumbnail&pithumbsize=500&titles=${encodeURIComponent(clean)}&origin=*`, 7000);
+        const pages = (json && json.query && json.query.pages) || {};
+        const first = Object.values(pages)[0];
+        const thumb = first && first.thumbnail && first.thumbnail.source;
+        if (thumb) return thumb;
+    }
+    return "";
+}
+
 async function deezerTrackCover(artist, title) {
+    // 1) iTunes (CORS açık, cihazda da çalışır)
+    const it = await itunesCover(artist, title).catch(() => "");
+    if (it) return it;
+    // 2) Deezer
     const q = `${artist || ""} ${title || ""}`.trim();
     if (!q) return "";
     const url = `https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=3`;
-    let json = null;
-    try {
-        const native = mp3sNativeHttp();
-        if (native) {
-            const res = await native.get({ url, responseType: "text", connectTimeout: 8000, readTimeout: 8000, headers: { "user-agent": "Melodify" } });
-            const txt = res && res.data ? String(res.data) : "";
-            if (txt.trim().startsWith("{")) json = JSON.parse(txt);
-        } else {
-            for (const target of mp3sWebUrls(url)) {
-                try {
-                    const res = await fetch(target);
-                    if (!res.ok) continue;
-                    const txt = await res.text();
-                    if (txt && txt.trim().startsWith("{")) { json = JSON.parse(txt); break; }
-                } catch (e) {}
-            }
-        }
-    } catch (e) {
-        return "";
-    }
+    const json = await httpJson(url, 8000);
     const rows = (json && json.data) || [];
     if (!rows.length) return "";
     const wantA = normalizeKey(artist || "");
@@ -2906,7 +2954,7 @@ async function deezerTrackCover(artist, title) {
         return (wantT && rt && (rt === wantT || rt.includes(wantT))) && (!wantA || ra.includes(wantA) || wantA.includes(ra));
     }) || rows[0];
     const album = hit && hit.album;
-    return (album && (album.cover_medium || album.cover_big || album.cover)) || (hit && hit.artist?.picture_medium) || "";
+    return (album && (album.cover_medium || album.cover_big || album.cover)) || "";
 }
 
 function pumpCoverJobs() {
@@ -5109,24 +5157,10 @@ async function deezerArtistPhoto(name) {
     const key = normalizeKey(clean);
     if (artistPhotoCache.has(key)) return artistPhotoCache.get(key);
     let photo = "";
+    // 1) Deezer
     const url = `https://api.deezer.com/search/artist?q=${encodeURIComponent(clean)}&limit=3`;
     try {
-        let json = null;
-        const native = mp3sNativeHttp();
-        if (native) {
-            const res = await native.get({ url, responseType: "text", connectTimeout: 8000, readTimeout: 8000, headers: { "user-agent": "Melodify" } });
-            const txt = res && res.data ? String(res.data) : "";
-            if (txt.trim().startsWith("{")) json = JSON.parse(txt);
-        } else {
-            for (const target of mp3sWebUrls(url)) {
-                try {
-                    const res = await fetch(target);
-                    if (!res.ok) continue;
-                    const txt = await res.text();
-                    if (txt && txt.trim().startsWith("{")) { json = JSON.parse(txt); break; }
-                } catch (e) {}
-            }
-        }
+        const json = await httpJson(url, 8000);
         const want = normalizeKey(clean);
         const hit = json && (json.data || []).find(a => {
             const k = normalizeKey(a.name || "");
@@ -5135,6 +5169,10 @@ async function deezerArtistPhoto(name) {
         const pick = hit || (json && (json.data || [])[0]);
         photo = pick ? (pick.picture_medium || pick.picture_big || pick.picture || "") : "";
     } catch (e) {}
+    // 2) Wikipedia (CORS açık) — Deezer boşsa
+    if (!photo) {
+        try { photo = await wikiArtistPhoto(clean); } catch (e) {}
+    }
     artistPhotoCache.set(key, photo);
     return photo;
 }
