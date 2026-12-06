@@ -395,34 +395,6 @@
                 </div>
             </div>
 
-            <!-- Ortalanmış Canlı Arama Çubuğu -->
-            <div class="max-w-xl mx-auto w-full space-y-3">
-                <form onsubmit="handleHomeSearchSubmit(event)" class="relative">
-                    <i data-lucide="search" class="w-4 h-4 text-neutral-400 absolute left-4 top-1/2 -translate-y-1/2"></i>
-                    <input type="text" id="home-search-input" oninput="handleLiveTyping(this.value, 'home')" placeholder="Milyonlarca şarkı, sanatçı veya albüm ara..."
-                        class="w-full bg-[#14141A] border border-white/10 focus:border-brand focus:shadow-[0_0_24px_rgba(255,85,0,0.22)] rounded-full py-3.5 pl-11 pr-24 text-sm text-white placeholder-neutral-500 outline-none transition">
-                    <button type="button" id="home-clear-search-btn" onclick="resetHomeSearch()" class="hidden absolute right-16 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white p-1">
-                        <i data-lucide="x" class="w-4 h-4"></i>
-                    </button>
-                    <button type="submit" class="absolute right-1.5 top-1/2 -translate-y-1/2 orange-gradient text-white text-xs font-bold px-4 py-2 rounded-full shadow-md active:scale-95 transition">
-                        Ara
-                    </button>
-                </form>
-
-                <!-- Anlık Arama Sonuçları Paneli -->
-                <div id="home-search-results-box" class="hidden bg-[#13131A] border border-white/10 rounded-3xl p-3.5 space-y-2.5 shadow-2xl">
-                    <div class="flex items-center justify-between px-1">
-                        <span class="text-xs font-bold text-neutral-200" id="home-search-label">Arama Sonuçları</span>
-                        <div class="flex items-center gap-2">
-                            <span id="home-search-loader" class="hidden text-[11px] font-semibold text-brand flex items-center gap-1">
-                                <i data-lucide="loader-2" class="w-3 h-3 animate-spin"></i> Aranıyor
-                            </span>
-                            <button onclick="resetHomeSearch()" class="text-[11px] font-semibold text-neutral-400 hover:text-white">Kapat</button>
-                        </div>
-                    </div>
-                    <div id="home-search-results-list" class="space-y-2 max-h-72 overflow-y-auto"></div>
-                </div>
-            </div>
 
             <!-- TOP 10 BUGÜN (1-10 Konturlu Rakam + Dikey Poster Kart Karuseli) -->
             <div class="relative pt-1">
@@ -530,6 +502,20 @@
             <div id="tab-search-status" class="hidden text-[11px] font-semibold text-brand items-center gap-1.5">
                 <i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i>
                 <span id="tab-search-status-text">Aranıyor…</span>
+            </div>
+
+            <!-- En çok aranılanlar (otomatik güncellenir) -->
+            <div id="search-top-section" class="space-y-2.5">
+                <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-2">
+                        <i data-lucide="flame" class="w-4 h-4 text-brand"></i>
+                        <h3 class="text-base font-bold text-white tracking-tight">En Çok Aranılanlar</h3>
+                    </div>
+                    <span class="text-[11px] font-semibold text-neutral-500" id="search-top-count"></span>
+                </div>
+                <div id="search-top-list" class="space-y-2.5">
+                    <p class="text-xs text-neutral-400 text-center py-6">Yükleniyor…</p>
+                </div>
             </div>
 
             <div id="tab-search-results" class="space-y-2.5"></div>
@@ -5386,7 +5372,6 @@ function renderDiscoverShelves() {
     // Telifsiz (CC) rafları Keşfet'te gösterilmiyor
 
     container.innerHTML = `
-        <div id="discover-resume" class="hidden"></div>
         <div id="spotify-trend-shelf" class="space-y-3">
             <div class="flex items-center justify-between">
                 <h3 class="text-lg font-extrabold text-white tracking-tight">Türkiye'de Trend</h3>
@@ -5399,7 +5384,6 @@ function renderDiscoverShelves() {
 
     loadSpotifyShelf();
     renderTopArtistsShelf();
-    renderResumeBlock("discover-resume");
     refreshIcons();
 }
 
@@ -5723,12 +5707,70 @@ function switchTab(tabName) {
         btn.classList.toggle("text-neutral-500", !active);
     });
     if (tabName === "search") {
+        const input = document.getElementById("tab-search-input");
+        if (!input || !input.value.trim()) showTopSearched(true);
         setTimeout(() => document.getElementById("tab-search-input")?.focus({ preventScroll: true }), 120);
     }
     window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
-// --- ARA SEKMESİ -----------------------------------------------------------
+// --- En çok aranılanlar -------------------------------------------------------
+let topSearchedBusy = false;
+
+async function renderTopSearched() {
+    const box = document.getElementById("search-top-list");
+    if (!box || topSearchedBusy) return;
+    topSearchedBusy = true;
+    try {
+        // 1) Spotify Türkiye ilk 30
+        let list = [];
+        try {
+            const sp = await spotifyPlaylist("tr");
+            list = (sp || []).slice(0, 30);
+        } catch (e) {}
+        // 2) Spotify yoksa Deezer chart
+        if (!list.length) {
+            try {
+                const json = await httpJson("https://api.deezer.com/chart/0/tracks?limit=30", 9000, true);
+                const rows = (json && json.data) || [];
+                list = rows.map((r, i) => ({
+                    id: "dz-" + r.id,
+                    origin: "spotify",
+                    title: r.title || "",
+                    artist: (r.artist && r.artist.name) || "Deezer",
+                    category: "Trend",
+                    duration: Number(r.duration) || 0,
+                    badge: "",
+                    cover: (r.album && (r.album.cover_medium || r.album.cover_big)) || "",
+                    audioUrl: "",
+                    source: "spotify",
+                    videoId: "",
+                    popularity: 100 - i
+                })).filter(t => t.title);
+            } catch (e) {}
+        }
+        if (!list.length) {
+            box.innerHTML = `<p class="text-xs text-neutral-400 text-center py-6">Liste alınamadı, tekrar denenecek.</p>`;
+            return;
+        }
+        list.forEach(t => { if (!state.catalog.some(c => c.id === t.id)) state.catalog.push(t); });
+        const qk = registerQueue(list);
+        box.innerHTML = list.map((t, i) => buildTrackItemHTML(t, i, qk)).join("");
+        const count = document.getElementById("search-top-count");
+        if (count) count.textContent = `${list.length} şarkı`;
+        refreshIcons();
+    } finally {
+        topSearchedBusy = false;
+    }
+}
+
+function showTopSearched(show) {
+    const sec = document.getElementById("search-top-section");
+    if (!sec) return;
+    sec.classList.toggle("hidden", !show);
+    if (show) renderTopSearched();
+}
+
 let tabSearchQuery = "";
 let tabSearchLimit = 30;
 let tabSearchBusy = false;
@@ -5769,6 +5811,7 @@ function resetTabSearch() {
     document.getElementById("tab-search-status")?.classList.add("hidden");
     tabSearchQuery = "";
     state.tabSearchList = [];
+    showTopSearched(true);
 }
 
 function setTabSearchStatus(text) {
@@ -5790,6 +5833,7 @@ const tabSearchRefresh = new Set();
 async function runTabSearch(silent) {
     if (tabSearchBusy || !tabSearchQuery) return;
     tabSearchBusy = true;
+    showTopSearched(false);
     if (!silent) setTabSearchStatus("Aranıyor…");
     try {
         const list = await ytSearchTracks(tabSearchQuery, { target: tabSearchLimit });
@@ -6038,6 +6082,10 @@ function scheduleTrendRefresh() {
         try {
             if (state.currentTab === "discover" && typeof renderDiscoverShelves === "function") {
                 renderDiscoverShelves();
+            }
+            if (state.currentTab === "search" && typeof renderTopSearched === "function") {
+                const input = document.getElementById("tab-search-input");
+                if (!input || !input.value.trim()) renderTopSearched();
             }
         } catch (e) {}
     }, 45 * 60 * 1000);
