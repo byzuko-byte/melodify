@@ -2883,7 +2883,19 @@ async function httpJson(url, timeout = 8000, skipProxies = false) {
             if (txt.startsWith("{") || txt.startsWith("[")) return JSON.parse(txt);
         }
     } catch (e) {}
-    if (skipProxies) return null;
+    if (skipProxies) {
+        // Sadece yerel önizlemede kendi proxy'mizi dene (cihazda gerek yok)
+        try {
+            if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+                const res = await fetch("/mp3s-proxy?url=" + encodeURIComponent(url));
+                if (res.ok) {
+                    const txt = (await res.text()).trim();
+                    if (txt.startsWith("{") || txt.startsWith("[")) return JSON.parse(txt);
+                }
+            }
+        } catch (e) {}
+        return null;
+    }
     for (const target of mp3sWebUrls(url)) {
         try {
             const res = await fetch(target);
@@ -4810,7 +4822,7 @@ function buildTrackItemHTML(track, idx = 0, queueKey = "", removeAction = "") {
                 <img src="${escHtml(track.cover || fallback)}" onerror="this.src='${fallback}'" alt="${escHtml(track.title)}" class="w-12 h-12 rounded-xl object-cover shrink-0 bg-obsidian">
                 <div class="min-w-0 flex-1">
                     <h4 class="text-xs font-extrabold text-white truncate">${escHtml(track.title)}</h4>
-                    <p class="text-[11px] text-neutral-400 truncate">${escHtml(track.artist)} · ${track.duration ? formatDuration(track.duration) : "YouTube"}</p>
+                    <p class="text-[11px] text-neutral-400 truncate">${escHtml(track.artist)}${track.duration ? " · " + formatDuration(track.duration) : ""}</p>
                 </div>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
@@ -5066,6 +5078,63 @@ function trTrendTracks(limit = 20) {
         .slice(0, limit);
 }
 
+// --- Diğer günlük listeler (farklı kaynaklar) --------------------------------
+const chartCache = new Map();
+
+function chartTrack(idPrefix, r, idx) {
+    return {
+        id: idPrefix + String(r.id || idx),
+        origin: "spotify",
+        title: cleanTrackTitle(r.title || r.name || "") || r.title || r.name || "",
+        artist: r.artist || r.artistName || (r.artist && r.artist.name) || "",
+        category: "Trend",
+        duration: Number(r.duration) || 0,
+        badge: "",
+        cover: String(r.cover || r.artworkUrl100 || "").replace("100x100", "600x600"),
+        audioUrl: "",
+        source: "spotify",
+        videoId: "",
+        popularity: 100 - idx
+    };
+}
+
+// Apple Music Türkiye — günlük en çok dinlenenler (farklı sağlayıcı)
+async function appleChartTracks(limit = 50) {
+    const key = "apple-tr";
+    const hit = chartCache.get(key);
+    if (hit && Date.now() - hit.ts < 60 * 60 * 1000) return hit.list;
+    const json = await httpJson("https://rss.applemarketingtools.com/api/v2/tr/music/most-played/50/songs.json", 12000, true);
+    const rows = (json && json.feed && json.feed.results) || [];
+    const list = rows.slice(0, limit).map((r, i) => chartTrack("am-", r, i)).filter(t => t.title && t.artist);
+    if (list.length) chartCache.set(key, { ts: Date.now(), list });
+    return list;
+}
+
+// Deezer — dünyada en çok dinlenenler
+async function deezerChartTracks(limit = 30) {
+    const key = "deezer-chart";
+    const hit = chartCache.get(key);
+    if (hit && Date.now() - hit.ts < 60 * 60 * 1000) return hit.list;
+    const json = await httpJson(`https://api.deezer.com/chart/0/tracks?limit=${limit}`, 12000, true);
+    const rows = (json && json.data) || [];
+    const list = rows.slice(0, limit).map((r, i) => ({
+        id: "dz-" + String(r.id || i),
+        origin: "spotify",
+        title: cleanTrackTitle(r.title || "") || r.title || "",
+        artist: (r.artist && r.artist.name) || "",
+        category: "Trend",
+        duration: Number(r.duration) || 0,
+        badge: "",
+        cover: (r.album && (r.album.cover_big || r.album.cover_medium)) || "",
+        audioUrl: "",
+        source: "spotify",
+        videoId: "",
+        popularity: 100 - i
+    })).filter(t => t.title && t.artist);
+    if (list.length) chartCache.set(key, { ts: Date.now(), list });
+    return list;
+}
+
 // --- Spotify trendleri (embed sayfasından, hesap gerekmez) ------------------
 const SPOTIFY_PLAYLISTS = {
     tr: { id: "37i9dQZEVXbIVYVBNw9D5K", title: "Türkiye'de Trend", badge: "Spotify Top 50" },
@@ -5295,10 +5364,15 @@ function renderTopArtistsShelf() {
 async function loadSpotifyShelf() {
     const box = document.getElementById("spotify-trend-shelf");
     if (!box) return;
-    const list = await spotifyPlaylist("tr");
-    if (!box.isConnected) return;
+    // Apple Music Türkiye listesi; Top 10'da olanlar burada tekrarlanmasın
+    const topKeys = new Set((state.top10Tracks || []).map(t => normalizeKey(`${t.artist} ${t.title}`)));
+    let list = await appleChartTracks(50);
+    list = list.filter(t => !topKeys.has(normalizeKey(`${t.artist} ${t.title}`)));
     if (!list.length) {
-        // Spotify erişilemezse kendi katalog sıralamasına düş
+        list = (await spotifyPlaylist("tr")).slice(10);
+    }
+    if (!list.length) {
+        // Hepsi boşsa kendi katalog sıralamasına düş
         const fallback = trTrendTracks(12);
         box.innerHTML = `
             <div class="flex items-center justify-between">
@@ -5309,6 +5383,7 @@ async function loadSpotifyShelf() {
         refreshIcons();
         return;
     }
+    list = list.slice(0, 40);
     const qk = registerQueue(list);
     box.innerHTML = `
         <div class="flex items-center justify-between">
@@ -5321,21 +5396,30 @@ async function loadSpotifyShelf() {
         <div data-hscroll="spotify" class="flex gap-3.5 overflow-x-auto pb-2 scroll-smooth">
             ${list.slice(0, 20).map((t, i) => buildVerticalCardHTML(t, i, qk)).join("")}
         </div>
-        <button onclick="openSpotifyTrendList('tr')" class="w-full py-2.5 rounded-2xl bg-white/5 border border-white/10 text-[11px] font-bold text-neutral-200 active:scale-[0.99] transition">
-            50 şarkının tamamını gör
+        <button onclick="openSpotifyTrendList('apple')" class="w-full py-2.5 rounded-2xl bg-white/5 border border-white/10 text-[11px] font-bold text-neutral-200 active:scale-[0.99] transition">
+            ${list.length} şarkının tamamını gör
         </button>`;
     refreshIcons();
 }
 
 async function openSpotifyTrendList(key) {
-    const list = await spotifyPlaylist(key);
-    if (!list.length) { showToast("Spotify listesi alınamadı"); return; }
+    let list;
+    if (key === "apple") {
+        const topKeys = new Set((state.top10Tracks || []).map(t => normalizeKey(`${t.artist} ${t.title}`)));
+        list = (await appleChartTracks(50)).filter(t => !topKeys.has(normalizeKey(`${t.artist} ${t.title}`)));
+    } else if (key === "deezer") {
+        list = await deezerChartTracks(30);
+    } else {
+        list = await spotifyPlaylist(key);
+    }
+    if (!list.length) { showToast("Liste alınamadı"); return; }
     const qk = registerQueue(list);
     state.currentTab = "search";
     switchTab("search");
     const input = document.getElementById("tab-search-input");
-    if (input) input.value = SPOTIFY_PLAYLISTS[key].title;
+    if (input) input.value = "Türkiye'de Trend";
     state.tabSearchList = list;
+    document.getElementById("search-top-section")?.classList.add("hidden");
     const box = document.getElementById("tab-search-results");
     if (box) box.innerHTML = list.map((t, i) => buildTrackItemHTML(t, i, qk)).join("");
     document.getElementById("tab-search-more")?.classList.add("hidden");
@@ -5722,32 +5806,16 @@ async function renderTopSearched() {
     if (!box || topSearchedBusy) return;
     topSearchedBusy = true;
     try {
-        // 1) Spotify Türkiye ilk 30
+        // 1) Deezer — dünyada en çok dinlenen/arananlar
         let list = [];
-        try {
-            const sp = await spotifyPlaylist("tr");
-            list = (sp || []).slice(0, 30);
-        } catch (e) {}
-        // 2) Spotify yoksa Deezer chart
+        try { list = await deezerChartTracks(30); } catch (e) {}
+        // 2) Deezer yoksa Apple TR
         if (!list.length) {
-            try {
-                const json = await httpJson("https://api.deezer.com/chart/0/tracks?limit=30", 9000, true);
-                const rows = (json && json.data) || [];
-                list = rows.map((r, i) => ({
-                    id: "dz-" + r.id,
-                    origin: "spotify",
-                    title: r.title || "",
-                    artist: (r.artist && r.artist.name) || "Deezer",
-                    category: "Trend",
-                    duration: Number(r.duration) || 0,
-                    badge: "",
-                    cover: (r.album && (r.album.cover_medium || r.album.cover_big)) || "",
-                    audioUrl: "",
-                    source: "spotify",
-                    videoId: "",
-                    popularity: 100 - i
-                })).filter(t => t.title);
-            } catch (e) {}
+            try { list = await appleChartTracks(30); } catch (e) {}
+        }
+        // 3) O da yoksa Spotify TR
+        if (!list.length) {
+            try { list = (await spotifyPlaylist("tr") || []).slice(0, 30); } catch (e) {}
         }
         if (!list.length) {
             box.innerHTML = `<p class="text-xs text-neutral-400 text-center py-6">Liste alınamadı, tekrar denenecek.</p>`;
@@ -6078,6 +6146,7 @@ function scheduleTrendRefresh() {
     if (trendRefreshTimer) return;
     trendRefreshTimer = setInterval(() => {
         try { spotifyCache.clear(); } catch (e) {}
+        try { chartCache.clear(); } catch (e) {}
         try { if (typeof renderTop10Carousel === "function") renderTop10Carousel(); } catch (e) {}
         try {
             if (state.currentTab === "discover" && typeof renderDiscoverShelves === "function") {
