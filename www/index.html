@@ -3358,9 +3358,11 @@ function prewarmNextInQueue() {
     }
 }
 
-async function playTrack(trackId) {
-    const track = findTrackById(trackId);
+async function playTrack(trackRef) {
+    const track = (trackRef && typeof trackRef === "object") ? trackRef : findTrackById(trackRef);
     if (!track) return;
+    // Katalogda yoksa ekle: sonraki/önceki geçişlerde bulunabilsin
+    if (!state.catalog.some(t => t.id === track.id)) state.catalog.push(track);
 
     unlockAudioSessionSync();
     playRequestToken += 1;
@@ -3845,10 +3847,14 @@ async function ensureRelatedQueue(track) {
         if (state.currentTrack === track) updatePlayerMetadataUI(track);
     }
     const list = await relatedTracksFor(track, artistName);
-    if (list.length < 2) return;
+    if (list.length < 3) return;   // yeterli benzer parça yoksa mevcut sırayı bozma
     if (!state.currentTrack || state.currentTrack.id !== track.id) return;
-    const queue = [track, ...list.filter(t => t.id !== track.id)].slice(0, 50);
-    if (queue.length < 2) return;
+    // Son çalınanlar listenin sonuna: ilk "sıradaki" tekrar etmesin
+    const recent = new Set((state.recentIds || []).slice(0, 4));
+    const freshFirst = list.filter(t => t.id !== track.id && !recent.has(t.id));
+    const rest = list.filter(t => t.id !== track.id && recent.has(t.id));
+    const queue = [track, ...freshFirst, ...rest].slice(0, 50);
+    if (queue.length < 4) return;
     state.activeQueue = queue;
     renderFullPlayerRelated();
 }
@@ -3858,12 +3864,15 @@ async function nextTrack() {
     if (!queue.length) return;
     // Oynatılamadığı doğrulanan parçalar sırada atlanır
     let alive = queue.filter(t => !deadTracks.has(t.id));
+    const curId = state.currentTrack && state.currentTrack.id;
 
     // Sıra tek parçaya düştüyse sanatçının diğer parçalarından tamamla
     if (alive.length < 2 && state.currentTrack) {
-        const rel = await relatedTracksFor(state.currentTrack);
-        if (rel.length) {
-            state.activeQueue = [state.currentTrack, ...rel.filter(t => t.id !== state.currentTrack.id)].slice(0, 50);
+        let rel = [];
+        try { rel = await relatedTracksFor(state.currentTrack); } catch (e) { rel = []; }
+        const extra = rel.filter(t => t.id !== curId);
+        if (extra.length) {
+            state.activeQueue = [state.currentTrack, ...extra].slice(0, 50);
             queue = state.activeQueue;
             alive = queue.filter(t => !deadTracks.has(t.id));
         }
@@ -3875,20 +3884,40 @@ async function nextTrack() {
         showToast("Sırada oynatılabilir parça kalmadı");
         return;
     }
-    const pool = alive;
+
+    let pool = alive;
+    // Tek parça kaldı ve o da çalan parçaysa: katalogdan farklı bir şarkı seç
+    if (pool.length === 1 && pool[0].id === curId) {
+        const others = (state.catalog || []).filter(t => t.id !== curId && !deadTracks.has(t.id));
+        if (!others.length) {
+            showToast("Sırada başka parça yok");
+            return;
+        }
+        pool = others;
+    }
+
     if (state.shuffle && pool.length > 1) {
         // Karıştır: son çalanlar tekrar etmesin
         const recent = (state.recentIds || []).slice(0, 3);
-        let candidates = pool.filter(t => t.id !== state.currentTrack?.id && !recent.includes(t.id));
-        if (!candidates.length) candidates = pool.filter(t => t.id !== state.currentTrack?.id);
+        let candidates = pool.filter(t => t.id !== curId && !recent.includes(t.id));
+        if (!candidates.length) candidates = pool.filter(t => t.id !== curId);
         if (!candidates.length) candidates = pool;
         const pick = candidates[Math.floor(Math.random() * candidates.length)];
-        if (pick) playTrack(pick.id);
+        if (pick) playTrack(pick);
         return;
     }
-    const idx = pool.findIndex(t => t.id === state.currentTrack?.id);
-    const nextIdx = idx >= 0 ? (idx + 1) % pool.length : 0;
-    playTrack(pool[nextIdx].id);
+
+    const idx = pool.findIndex(t => t.id === curId);
+    let nextIdx = idx >= 0 ? (idx + 1) % pool.length : 0;
+    if (pool[nextIdx] && pool[nextIdx].id === curId && pool.length > 1) {
+        nextIdx = (nextIdx + 1) % pool.length;
+    }
+    // Son çalınanı tekrar başlatmasın
+    const lastPlayed = (state.recentIds || [])[1];
+    if (pool.length > 2 && lastPlayed && pool[nextIdx] && pool[nextIdx].id === lastPlayed) {
+        nextIdx = (nextIdx + 1) % pool.length;
+    }
+    playTrack(pool[nextIdx]);
 }
 
 function prevTrack() {
@@ -3903,13 +3932,13 @@ function prevTrack() {
     if (state.shuffle && pool.length > 1) {
         const candidates = pool.filter(t => t.id !== state.currentTrack?.id);
         if (candidates.length) {
-            playTrack(candidates[Math.floor(Math.random() * candidates.length)].id);
+            playTrack(candidates[Math.floor(Math.random() * candidates.length)]);
             return;
         }
     }
     const idx = pool.findIndex(t => t.id === state.currentTrack?.id);
     const prevIdx = idx > 0 ? idx - 1 : pool.length - 1;
-    playTrack(pool[prevIdx].id);
+    playTrack(pool[prevIdx]);
 }
 
 function syncPlaybackToggles() {
