@@ -442,6 +442,9 @@
                 </div>
             </div>
 
+            <!-- Kaldığın yerden devam et -->
+            <div id="home-resume" class="hidden"></div>
+
             <!-- Yatay Kaydırılabilir Kategori Hapları -->
             <div class="flex gap-2 overflow-x-auto pb-1" id="genre-pills">
                 <!-- JS ile doldurulur -->
@@ -2875,7 +2878,7 @@ const coverJobs = [];
 let coverActive = 0;
 
 // Genel JSON getirici: native → doğrudan → proxy zinciri
-async function httpJson(url, timeout = 8000) {
+async function httpJson(url, timeout = 8000, skipProxies = false) {
     const native = mp3sNativeHttp();
     if (native) {
         try {
@@ -2894,6 +2897,7 @@ async function httpJson(url, timeout = 8000) {
             if (txt.startsWith("{") || txt.startsWith("[")) return JSON.parse(txt);
         }
     } catch (e) {}
+    if (skipProxies) return null;
     for (const target of mp3sWebUrls(url)) {
         try {
             const res = await fetch(target);
@@ -2926,7 +2930,7 @@ async function wikiArtistPhoto(name) {
     const clean = String(name || "").trim();
     if (!clean) return "";
     for (const host of ["tr.wikipedia.org", "en.wikipedia.org"]) {
-        const json = await httpJson(`https://${host}/w/api.php?action=query&format=json&prop=pageimages&piprop=thumbnail&pithumbsize=500&titles=${encodeURIComponent(clean)}&origin=*`, 7000);
+        const json = await httpJson(`https://${host}/w/api.php?action=query&format=json&prop=pageimages&piprop=thumbnail&pithumbsize=500&titles=${encodeURIComponent(clean)}&origin=*`, 6000, true);
         const pages = (json && json.query && json.query.pages) || {};
         const first = Object.values(pages)[0];
         const thumb = first && first.thumbnail && first.thumbnail.source;
@@ -4032,6 +4036,11 @@ audioEl.addEventListener("timeupdate", () => {
     const dur = (audioEl.duration && !isNaN(audioEl.duration)) ? audioEl.duration : (state.currentTrack?.duration || 240);
     const pct = dur > 0 ? Math.min(100, (cur / dur) * 100) : 0;
     updateProgressUI(cur, dur, pct);
+
+    // Şarkı sonu watchdog: stream'lerde "ended" bazen kaçıyor
+    if (!audioEl.paused && dur > 5 && cur >= dur - 0.45) {
+        handleTrackFinished();
+    }
 });
 
 // mp3 tahmini süre (MB×64sn) gerçek dosya süresiyle düzeltilir
@@ -4045,15 +4054,26 @@ audioEl.addEventListener("loadedmetadata", () => {
     }
 });
 
-audioEl.addEventListener("ended", async () => {
-    if (activeEngine !== "audio") return;
+let trackFinishLock = false;
+
+// Parça bitince: döngü açıksa başa dön, değilse benzer şarkıya geç
+async function handleTrackFinished() {
+    if (trackFinishLock) return;
+    trackFinishLock = true;
+    setTimeout(() => { trackFinishLock = false; }, 2500);
     if (state.repeat) {
-        audioEl.currentTime = 0;
-        audioEl.play().catch(() => {});
+        try { audioEl.currentTime = 0; await audioEl.play(); } catch (e) {}
         return;
     }
-    if (state.crossfade) await fadeAudioTo(0, 700);
-    nextTrack();
+    if (state.crossfade) {
+        try { await fadeAudioTo(0, 700); } catch (e) {}
+    }
+    try { await nextTrack(); } catch (e) {}
+}
+
+audioEl.addEventListener("ended", async () => {
+    if (activeEngine !== "audio") return;
+    await handleTrackFinished();
 });
 
 let audioFallbackFor = null;
@@ -4969,8 +4989,62 @@ function playAllFiltered() {
     }
 }
 
-function renderRecentlyPlayed() {
-    const section = document.getElementById("recently-played-section");
+// --- Kaldığın yerden devam et ---
+function resumeTracks(limit = 8) {
+    const seen = new Set();
+    const out = [];
+    (state.recentIds || []).forEach(id => {
+        const t = findTrackById(id);
+        if (!t || seen.has(t.id)) return;
+        seen.add(t.id);
+        out.push(t);
+    });
+    return out.slice(0, limit);
+}
+
+function resumeCardHTML(t, qk) {
+    const fallback = createCoverFallback(t.title, 0);
+    return `
+        <div onclick="playFromQueue('${t.id}','${qk}')" class="w-28 shrink-0 cursor-pointer group">
+            <div class="relative w-28 h-28 rounded-2xl overflow-hidden bg-card border border-white/10 group-hover:border-brand/50 transition">
+                <img src="${escHtml(t.cover || fallback)}" onerror="this.src='${fallback}'" alt="" class="w-full h-full object-cover" loading="lazy">
+                <span class="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 group-hover:opacity-100 transition">
+                    <span class="w-9 h-9 rounded-full orange-gradient flex items-center justify-center">
+                        <svg viewBox="0 0 24 24" class="w-4 h-4 fill-white"><path d="M8 5v14l11-7z"/></svg>
+                    </span>
+                </span>
+            </div>
+            <h4 class="text-xs font-bold text-white truncate mt-1.5">${escHtml(t.title)}</h4>
+            <p class="text-[10px] text-neutral-400 truncate">${escHtml(t.artist)}</p>
+        </div>`;
+}
+
+function renderResumeBlock(targetId) {
+    const box = document.getElementById(targetId);
+    if (!box) return;
+    const list = resumeTracks(8);
+    if (!list.length) {
+        box.classList.add("hidden");
+        box.innerHTML = "";
+        return;
+    }
+    box.classList.remove("hidden");
+    const qk = registerQueue(list);
+    box.innerHTML = `
+        <div class="flex items-center justify-between mb-2.5">
+            <div class="flex items-center gap-2">
+                <i data-lucide="history" class="w-4 h-4 text-brand"></i>
+                <h3 class="text-base font-bold text-white tracking-tight">Kaldığın yerden devam et</h3>
+            </div>
+            <span class="text-[11px] font-semibold text-neutral-500">${list.length} parça</span>
+        </div>
+        <div class="flex gap-3.5 overflow-x-auto pb-2" data-hscroll="resume-${targetId}">
+            ${list.map(t => resumeCardHTML(t, qk)).join("")}
+        </div>`;
+    refreshIcons();
+}
+
+function renderRecentlyPlayed() {    const section = document.getElementById("recently-played-section");
     const listEl = document.getElementById("recently-played-list");
     if (!section || !listEl) return;
     // Kullanıcı hangi şarkıyı dinlediyse, son dinledikleri (her kaynak)
@@ -5155,23 +5229,22 @@ async function deezerArtistPhoto(name) {
     const clean = String(name || "").trim();
     if (!clean) return "";
     const key = normalizeKey(clean);
-    if (artistPhotoCache.has(key)) return artistPhotoCache.get(key);
+    if (artistPhotoCache.has(key) && artistPhotoCache.get(key)) return artistPhotoCache.get(key);
     let photo = "";
-    // 1) Deezer
-    const url = `https://api.deezer.com/search/artist?q=${encodeURIComponent(clean)}&limit=3`;
-    try {
-        const json = await httpJson(url, 8000);
-        const want = normalizeKey(clean);
-        const hit = json && (json.data || []).find(a => {
-            const k = normalizeKey(a.name || "");
-            return k && (k === want || k.includes(want) || want.includes(k));
-        });
-        const pick = hit || (json && (json.data || [])[0]);
-        photo = pick ? (pick.picture_medium || pick.picture_big || pick.picture || "") : "";
-    } catch (e) {}
-    // 2) Wikipedia (CORS açık) — Deezer boşsa
+    // 1) Wikipedia (CORS açık, cihazda en hızlı yol)
+    try { photo = await wikiArtistPhoto(clean); } catch (e) {}
+    // 2) Deezer (portre kalitesi daha iyi)
     if (!photo) {
-        try { photo = await wikiArtistPhoto(clean); } catch (e) {}
+        try {
+            const json = await httpJson(`https://api.deezer.com/search/artist?q=${encodeURIComponent(clean)}&limit=3`, 7000, true);
+            const want = normalizeKey(clean);
+            const hit = json && (json.data || []).find(a => {
+                const k = normalizeKey(a.name || "");
+                return k && (k === want || k.includes(want) || want.includes(k));
+            });
+            const pick = hit || (json && (json.data || [])[0]);
+            photo = pick ? (pick.picture_medium || pick.picture_big || pick.picture || "") : "";
+        } catch (e) {}
     }
     artistPhotoCache.set(key, photo);
     return photo;
@@ -5313,6 +5386,7 @@ function renderDiscoverShelves() {
     // Telifsiz (CC) rafları Keşfet'te gösterilmiyor
 
     container.innerHTML = `
+        <div id="discover-resume" class="hidden"></div>
         <div id="spotify-trend-shelf" class="space-y-3">
             <div class="flex items-center justify-between">
                 <h3 class="text-lg font-extrabold text-white tracking-tight">Türkiye'de Trend</h3>
@@ -5325,6 +5399,7 @@ function renderDiscoverShelves() {
 
     loadSpotifyShelf();
     renderTopArtistsShelf();
+    renderResumeBlock("discover-resume");
     refreshIcons();
 }
 
@@ -5913,6 +5988,7 @@ function renderAllViews() {
     });
     renderTop10Carousel();
     renderCategories();
+    renderResumeBlock("home-resume");
     renderHomeQuickPicks();
     renderRecentlyPlayed();
     if (!window.userTouching) renderDiscoverShelves();
@@ -5948,8 +6024,24 @@ window.addEventListener("DOMContentLoaded", () => {
     loadRoyaltyFree();
     bootstrapMp3sCatalog();
     bootstrapLiveCatalog();
+    scheduleTrendRefresh();
     finishBootSplash();
 });
+
+// Top 10 / trend listesi kendiliğinden tazelenir (Spotify listesi günlük değişir)
+let trendRefreshTimer = null;
+function scheduleTrendRefresh() {
+    if (trendRefreshTimer) return;
+    trendRefreshTimer = setInterval(() => {
+        try { spotifyCache.clear(); } catch (e) {}
+        try { if (typeof renderTop10Carousel === "function") renderTop10Carousel(); } catch (e) {}
+        try {
+            if (state.currentTab === "discover" && typeof renderDiscoverShelves === "function") {
+                renderDiscoverShelves();
+            }
+        } catch (e) {}
+    }, 45 * 60 * 1000);
+}
 
 // Açılış: tanıtım animasyonu her seferinde oynar (üzeri ilk boyamadan itibaren kapalı)
 const bootStartedAt = Date.now();
