@@ -5806,17 +5806,18 @@ async function renderTopSearched() {
     if (!box || topSearchedBusy) return;
     topSearchedBusy = true;
     try {
-        // 1) Deezer — dünyada en çok dinlenen/arananlar
+        // 1) Türkiye listesi: Top 50'nin 11-40 arası (Top 10'da görünmeyenler)
         let list = [];
-        try { list = await deezerChartTracks(30); } catch (e) {}
-        // 2) Deezer yoksa Apple TR
+        try {
+            const sp = await spotifyPlaylist("tr");
+            list = (sp || []).slice(10, 40);
+        } catch (e) {}
+        // 2) Yoksa Apple TR
         if (!list.length) {
-            try { list = await appleChartTracks(30); } catch (e) {}
+            try { list = (await appleChartTracks(40) || []).slice(0, 30); } catch (e) {}
         }
-        // 3) O da yoksa Spotify TR
-        if (!list.length) {
-            try { list = (await spotifyPlaylist("tr") || []).slice(0, 30); } catch (e) {}
-        }
+        // 3) O da yoksa katalog sıralaması
+        if (!list.length) list = trTrendTracks(30);
         if (!list.length) {
             box.innerHTML = `<p class="text-xs text-neutral-400 text-center py-6">Liste alınamadı, tekrar denenecek.</p>`;
             return;
@@ -6137,8 +6138,37 @@ window.addEventListener("DOMContentLoaded", () => {
     bootstrapMp3sCatalog();
     bootstrapLiveCatalog();
     scheduleTrendRefresh();
+    maybeWeeklyHomeRefresh();
+    setInterval(() => {
+        if (maybeWeeklyHomeRefresh()) {
+            try { renderCategories(); renderHomeQuickPicks(); } catch (e) {}
+        }
+    }, 6 * 60 * 60 * 1000);
     finishBootSplash();
 });
+
+// Ana sayfa "En Çok Dinlenilen Şarkılar" haftalık tazelenir
+const HOME_WEEKLY_KEY = "melodify_home_weekly_at";
+
+function maybeWeeklyHomeRefresh() {
+    let last = 0;
+    try { last = Number(localStorage.getItem(HOME_WEEKLY_KEY) || 0); } catch (e) {}
+    const week = 7 * 24 * 60 * 60 * 1000;
+    if (last && Date.now() - last < week) return false;
+    if (!last) {
+        // İlk açılış: katalog zaten taze, sadece damgayı yaz
+        try { localStorage.setItem(HOME_WEEKLY_KEY, String(Date.now())); } catch (e) {}
+        return false;
+    }
+    try { localStorage.setItem(HOME_WEEKLY_KEY, String(Date.now())); } catch (e) {}
+    try {
+        Object.keys(mp3sTracksByKey).forEach(k => delete mp3sTracksByKey[k]);
+        Object.keys(mp3sFillState).forEach(k => delete mp3sFillState[k]);
+        mp3sLoadedKeys.clear();
+        bootstrapMp3sCatalog();
+    } catch (e) {}
+    return true;
+}
 
 // Top 10 / trend listesi kendiliğinden tazelenir (Spotify listesi günlük değişir)
 let trendRefreshTimer = null;
