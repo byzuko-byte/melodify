@@ -585,8 +585,8 @@
 
             <!-- Kullanıcı Kartı -->
             <div class="bg-card rounded-3xl p-5 border border-white/10 flex items-center gap-4">
-                <div class="w-16 h-16 rounded-2xl orange-gradient flex items-center justify-center text-white font-extrabold text-xl shadow-lg shadow-brand/30">
-                    MF
+                <div class="w-16 h-16 rounded-2xl overflow-hidden shrink-0 shadow-lg shadow-brand/30 border border-white/10">
+                    <img src="assets/icon-192.png" alt="Melodify" class="w-full h-full object-cover">
                 </div>
                 <div class="flex-1 min-w-0">
                     <div class="flex items-center gap-2">
@@ -650,7 +650,7 @@
                         <p class="text-sm font-bold text-white">Uyku Zamanlayıcısı</p>
                         <p class="text-[11px] text-neutral-400" id="sleep-status-text">Kapalı</p>
                     </div>
-                    <button onclick="cycleSleepTimer()" class="px-3 py-1.5 rounded-xl bg-obsidian border border-brand/40 text-xs font-bold text-brand hover:bg-brand hover:text-white transition">
+                    <button onclick="openSleepPicker()" class="px-3 py-1.5 rounded-xl bg-obsidian border border-brand/40 text-xs font-bold text-brand hover:bg-brand hover:text-white transition">
                         Ayarla
                     </button>
                 </div>
@@ -2996,8 +2996,11 @@ function queueCoverFor(track) {
     if (!track || !track.title) return;
     if (track.cover && /^https?:/.test(track.cover)) return;
     const key = normalizeKey(`${track.artist} ${track.title}`);
-    const hit = coverCache.get(key);
-    if (hit) { if (hit) track.cover = hit; return; }
+    if (coverCache.has(key)) {
+        const cachedUrl = coverCache.get(key);
+        if (cachedUrl) track.cover = cachedUrl;
+        return;   // başarısız sonuç da önbellekte: tekrar denemeyelim
+    }
     if (coverPending.has(key)) return;
     if (coverJobs.length > 60) return;
     coverPending.add(key);
@@ -5024,8 +5027,12 @@ function renderResumeBlock(targetId) {
     if (!list.length) {
         box.classList.add("hidden");
         box.innerHTML = "";
+        box.dataset.sig = "";
         return;
     }
+    const sig = list.map(t => t.id + "|" + (t.cover || "")).join(",");
+    if (box.dataset.sig === sig) return;   // değişmediyse yeniden kurma
+    box.dataset.sig = sig;
     box.classList.remove("hidden");
     const qk = registerQueue(list);
     box.innerHTML = `
@@ -5284,7 +5291,7 @@ async function deezerArtistPhoto(name) {
     const clean = String(name || "").trim();
     if (!clean) return "";
     const key = normalizeKey(clean);
-    if (artistPhotoCache.has(key) && artistPhotoCache.get(key)) return artistPhotoCache.get(key);
+    if (artistPhotoCache.has(key)) return artistPhotoCache.get(key) || "";
     let photo = "";
     // 1) Wikipedia (CORS açık, cihazda en hızlı yol)
     try { photo = await wikiArtistPhoto(clean); } catch (e) {}
@@ -5338,6 +5345,9 @@ function renderTopArtistsShelf() {
         box.classList.add("hidden");
         return;
     }
+    const sig = artists.map(a => a.name + "|" + (a.cover || "")).join(",");
+    if (box.dataset.sig === sig) return;   // değişmediyse dokunma
+    box.dataset.sig = sig;
     box.classList.remove("hidden");
     box.innerHTML = `
         <div class="flex items-center justify-between">
@@ -5384,6 +5394,9 @@ async function loadSpotifyShelf() {
         return;
     }
     list = list.slice(0, 40);
+    const sig = list.map(t => t.id).join(",");
+    if (box.dataset.sig === sig) return;   // aynı liste: yeniden kurma
+    box.dataset.sig = sig;
     const qk = registerQueue(list);
     box.innerHTML = `
         <div class="flex items-center justify-between">
@@ -5430,6 +5443,16 @@ function renderDiscoverShelves() {
     const container = document.getElementById("discover-shelves");
     if (!container) return;
 
+    // İçerik değişmediyse ağacı yeniden kurma (tıklama/kaydırma bozulmasın)
+    const sig = ["pop", "rap", "arabesk", "rock", "kurtce", "yabanci"]
+        .map(k => k + ":" + (mp3sTracksByKey[k] || []).length)
+        .join("|");
+    if (container.dataset.sig === sig) {
+        loadSpotifyShelf();
+        return;
+    }
+    container.dataset.sig = sig;
+
     // Türkçe tür rafları (mp3semti katalogları)
     const catShelves = [
         { key: "pop", title: "Türkçe Pop" },
@@ -5470,7 +5493,6 @@ function renderDiscoverShelves() {
     renderTopArtistsShelf();
     refreshIcons();
 }
-
 function renderPlaylists() {
     const container = document.getElementById("playlists-container");
     const detailBox = document.getElementById("playlist-detail-box");
@@ -5762,10 +5784,108 @@ function pausePlayback() {
 }
 
 function cycleSleepTimer() {
-    const steps = [0, 15, 30, 60];
-    const next = steps[(steps.indexOf(state.sleepMinutes) + 1) % steps.length];
-    applySleepTimer(next);
-    showToast(next === 0 ? "Uyku zamanlayıcısı kapatıldı" : `${next} dk uyku zamanlayıcısı ayarlandı`);
+    openSleepPicker();
+}
+
+// Uyku zamanlayıcısı: saat + dakika elle seçilir
+function openSleepPicker() {
+    let m = document.getElementById("sleep-modal");
+    if (m) { m.classList.remove("hidden"); m.classList.add("flex"); return; }
+
+    const hours = Array.from({ length: 6 }, (_, i) => i);          // 0-5 saat
+    const mins = [0, 10, 15, 20, 30, 45, 50];
+    m = document.createElement("div");
+    m.id = "sleep-modal";
+    m.className = "fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm hidden items-center justify-center p-5";
+    m.innerHTML = `
+        <div class="bg-card border border-white/10 rounded-3xl p-5 w-full max-w-sm space-y-4 shadow-2xl">
+            <div class="flex items-center justify-between">
+                <h3 class="text-base font-extrabold text-white">Uyku Zamanlayıcısı</h3>
+                <button onclick="closeSleepPicker()" class="text-neutral-400 hover:text-white">
+                    <svg viewBox="0 0 24 24" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <p class="text-[11px] text-neutral-400">Oynatma bu süre sonunda durur.</p>
+            <div class="flex items-center justify-center gap-3">
+                <div class="flex flex-col items-center gap-1">
+                    <button onclick="bumpSleep('h', 1)" class="w-12 py-2 rounded-xl bg-white/5 border border-white/10 text-white font-bold active:scale-95">▲</button>
+                    <span id="sleep-h" class="text-3xl font-extrabold text-white tabular-nums">0</span>
+                    <button onclick="bumpSleep('h', -1)" class="w-12 py-2 rounded-xl bg-white/5 border border-white/10 text-white font-bold active:scale-95">▼</button>
+                    <span class="text-[10px] font-semibold text-neutral-500">saat</span>
+                </div>
+                <span class="text-3xl font-extrabold text-neutral-600">:</span>
+                <div class="flex flex-col items-center gap-1">
+                    <button onclick="bumpSleep('m', 5)" class="w-12 py-2 rounded-xl bg-white/5 border border-white/10 text-white font-bold active:scale-95">▲</button>
+                    <span id="sleep-m" class="text-3xl font-extrabold text-white tabular-nums">30</span>
+                    <button onclick="bumpSleep('m', -5)" class="w-12 py-2 rounded-xl bg-white/5 border border-white/10 text-white font-bold active:scale-95">▼</button>
+                    <span class="text-[10px] font-semibold text-neutral-500">dakika</span>
+                </div>
+            </div>
+            <div class="flex flex-wrap gap-2 justify-center">
+                ${[15, 30, 45, 60, 90].map(v => `<button onclick="setSleepQuick(${v})" class="px-3 py-1.5 rounded-full bg-white/5 border border-white/10 text-[11px] font-bold text-neutral-300 active:scale-95">${v} dk</button>`).join("")}
+            </div>
+            <div class="flex gap-2 pt-1">
+                <button onclick="applySleepFromPicker()" class="flex-1 py-3 rounded-2xl orange-gradient text-white text-xs font-extrabold shadow-lg shadow-brand/30">Başlat</button>
+                <button onclick="cancelSleepTimer()" class="px-4 py-3 rounded-2xl bg-obsidian border border-white/10 text-xs font-bold text-neutral-300">Kapat</button>
+            </div>
+        </div>`;
+    document.body.appendChild(m);
+    m.classList.remove("hidden");
+    m.classList.add("flex");
+    const total = Number(state.sleepMinutes) || 30;
+    const hEl = document.getElementById("sleep-h");
+    const mEl = document.getElementById("sleep-m");
+    if (hEl) hEl.textContent = String(Math.floor(total / 60));
+    if (mEl) mEl.textContent = String(total % 60);
+}
+
+function closeSleepPicker() {
+    const m = document.getElementById("sleep-modal");
+    if (!m) return;
+    m.classList.add("hidden");
+    m.classList.remove("flex");
+}
+
+function bumpSleep(kind, delta) {
+    const hEl = document.getElementById("sleep-h");
+    const mEl = document.getElementById("sleep-m");
+    if (!hEl || !mEl) return;
+    let h = Number(hEl.textContent) || 0;
+    let mm = Number(mEl.textContent) || 0;
+    if (kind === "h") h = Math.max(0, Math.min(12, h + delta));
+    else {
+        mm = Math.max(0, Math.min(55, mm + delta));
+        mm = Math.round(mm / 5) * 5;
+    }
+    hEl.textContent = String(h);
+    mEl.textContent = String(mm).padStart(2, "0");
+}
+
+function setSleepQuick(total) {
+    const hEl = document.getElementById("sleep-h");
+    const mEl = document.getElementById("sleep-m");
+    if (!hEl || !mEl) return;
+    hEl.textContent = String(Math.floor(total / 60));
+    mEl.textContent = String(total % 60).padStart(2, "0");
+}
+
+function applySleepFromPicker() {
+    const h = Number(document.getElementById("sleep-h")?.textContent || 0);
+    const m = Number(document.getElementById("sleep-m")?.textContent || 0);
+    const total = h * 60 + m;
+    if (!total) {
+        showToast("Süre seç (en az 5 dakika)");
+        return;
+    }
+    closeSleepPicker();
+    applySleepTimer(total);
+    showToast(`Uyku zamanlayıcısı: ${h ? h + " saat " : ""}${m ? m + " dakika" : ""} sonra durdur`);
+}
+
+function cancelSleepTimer() {
+    closeSleepPicker();
+    applySleepTimer(0);
+    showToast("Uyku zamanlayıcısı kapatıldı");
 }
 
 function clearAppCache() {
@@ -5988,7 +6108,22 @@ function fullRelatedRows() {
     } else {
         q.forEach(t => { if (out.length < 20) push(t); });
     }
-    return out;
+
+    // Kuyruk kısıtlıysa: önce aynı sanatçı, sonra aynı kategori ile tamamla
+    if (cur && out.length < 16) {
+        const pool = state.catalog || [];
+        pool.forEach(t => {
+            if (out.length >= 20) return;
+            if (seen.has(t.id) || t.id === cur.id) return;
+            if (sameArtistName(t.artist, cur.artist)) push(t);
+        });
+        pool.forEach(t => {
+            if (out.length >= 20) return;
+            if (seen.has(t.id) || t.id === cur.id) return;
+            if (cur.category && t.category === cur.category) push(t);
+        });
+    }
+    return out.slice(0, 20);
 }
 
 function renderFullPlayerRelated() {
